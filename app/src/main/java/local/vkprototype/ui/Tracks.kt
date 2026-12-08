@@ -53,7 +53,6 @@ import local.vkprototype.data.cachedTrackArtwork
 import local.vkprototype.data.loadTrackArtwork
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
-import local.vkprototype.vkweb.OnlinePlayer
 import java.io.File
 
 /** Starts from the memory cache so covers do not blink when a row scrolls back into view. */
@@ -83,7 +82,7 @@ internal fun ArtworkImage(bitmap: Bitmap?, modifier: Modifier = Modifier, corner
 internal fun Artwork(url: String?, local: File?, modifier: Modifier = Modifier, corner: Dp = 10.dp, maxSize: Int = 192) =
     ArtworkImage(rememberArtwork(url, local, maxSize), modifier, corner)
 
-/** Equalizer-like bars over the current cover; they freeze while playback is paused. */
+/** Animated bars over the current cover freeze while playback is paused. */
 @Composable
 internal fun NowPlayingBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
     val bars: List<State<Float>> = if (playing) {
@@ -181,7 +180,8 @@ internal fun MusicList(
     source: MusicSource,
     rows: List<MusicRow>,
     query: String,
-    player: OnlinePlayer?,
+    currentRow: MusicRow?,
+    playing: Boolean,
     actionPending: Boolean,
     savedKeys: Set<String>,
     savingKey: String?,
@@ -196,9 +196,9 @@ internal fun MusicList(
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
         itemsIndexed(rows.take(count), key = { _, row -> "${row.index}-${row.key}" }) { index, row ->
-            val current = player?.title == row.title && player.artist == row.artist
+            val current = row === currentRow
             TrackRow(
-                row.title, row.artist, row.cover, null, current, current && player?.playing == true,
+                row.title, row.artist, row.cover, null, current, current && playing,
                 onClick = { onRowClick(row, current) },
                 modifier = Modifier.animateItem(),
                 number = if (source == MusicSource.CHART) index + 1 else null,

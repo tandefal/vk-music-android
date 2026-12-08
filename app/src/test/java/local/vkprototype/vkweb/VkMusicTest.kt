@@ -1,4 +1,4 @@
-﻿package local.vkprototype.vkweb
+package local.vkprototype.vkweb
 
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -61,4 +61,27 @@ class VkMusicTest {
         assertEquals(listOf("https://sun9-1.userapi.com/c.jpg", null, null, null), parsed.rows.map { it.cover })
     }
 
+    @Test fun currentRowMatchesOnlyOneTitleAndArtistIdentity() {
+        val parsed = parseMusicSnapshot(JSONObject("""
+            {"rows":[{"key":"1","title":"Track","artist":"Artist"},
+              {"key":"2","title":"Other","artist":"Artist"}],
+             "player":{"title":"Track","artist":"Artist"}}
+        """))
+        assertEquals("1", parsed.currentRow()?.key)
+    }
+
+    @Test fun currentRowReturnsNullWhenIdentityIsAmbiguousOrMissing() {
+        val duplicate = parseMusicSnapshot(JSONObject("""
+            {"rows":[{"key":"1","title":"Track","artist":"Artist"},
+              {"key":"2","title":"Track","artist":"Artist"}],
+             "player":{"title":"Track","artist":"Artist"}}
+        """))
+        assertNull(duplicate.currentRow())
+
+        val missing = parseMusicSnapshot(JSONObject("""
+            {"rows":[{"key":"1","title":"Track","artist":"Artist"}],
+             "player":{"title":"Not in list","artist":"Artist"}}
+        """))
+        assertNull(missing.currentRow())
+    }
 }

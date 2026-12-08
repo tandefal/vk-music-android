@@ -22,7 +22,6 @@ import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,11 +30,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import local.vkprototype.R
-import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineLibrary
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.autoDownloadKey
-import local.vkprototype.data.equalizerKey
 import local.vkprototype.data.loadTrackArtwork
 import local.vkprototype.data.settingsStore
 import local.vkprototype.ui.MainActivity
@@ -45,6 +42,7 @@ import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
 import local.vkprototype.vkweb.VkPlayerControls
 import local.vkprototype.vkweb.VkWebSession
+import local.vkprototype.vkweb.currentRow
 import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -58,9 +56,7 @@ internal class PlaybackProbeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val library by lazy { OfflineLibrary(this) }
-    val offline by lazy { OfflinePlayer(this, { favorites }) { equalizer } }
-    var equalizer by mutableStateOf(EqualizerSettings())
-        private set
+    val offline by lazy { OfflinePlayer(this) { favorites } }
     var favorites by mutableStateOf(emptyList<OfflineTrack>())
         private set
     var saving by mutableStateOf<String?>(null)
@@ -74,9 +70,13 @@ internal class PlaybackProbeService : Service() {
     private var artworkSource: Pair<String?, File?>? = null
     private var artwork: Bitmap? = null
     private var artworkJob: Job? = null
-    private var equalizerLoaded = false
     private var autoDownload = false
-    private var autoSaved: Pair<String, String>? = null
+    private var autoSaveAttempt: AutoSaveAttempt? = null
+
+    private class AutoSaveAttempt(val key: String) {
+        var count = 0
+        var retryAfter = 0L
+    }
 
     private data class Card(val title: String, val artist: String, val duration: Long?,
                             val controls: VkPlayerControls, val artwork: Bitmap?)
@@ -117,53 +117,36 @@ internal class PlaybackProbeService : Service() {
             try {
                 settingsStore.data.collect { preferences ->
                     autoDownload = preferences[autoDownloadKey] == true
-                    // Later writes come from this service, so only the stored value at start-up is read back.
-                    if (!equalizerLoaded) {
-                        equalizerLoaded = true
-                        applyEqualizer(EqualizerSettings.decode(preferences[equalizerKey]))
-                    }
                 }
             } catch (_: IOException) {
-                // Unreadable settings keep the defaults: no auto-download and a flat equalizer.
+                autoDownload = false
             }
         }
     }
 
-    fun updateEqualizer(settings: EqualizerSettings, persist: Boolean) {
-        equalizerLoaded = true
-        applyEqualizer(settings)
-        if (persist) work.launch {
-            try {
-                settingsStore.edit { it[equalizerKey] = settings.encode() }
-            } catch (_: IOException) {
-                offlineNotice = "Не удалось сохранить настройки эквалайзера"
-            }
-        }
-    }
-
-    private fun applyEqualizer(settings: EqualizerSettings) {
-        equalizer = settings
-        offline.refreshEqualizer()
-        session?.setEqualizer(settings)
-    }
-
-    /** Saves the playing VK track once per track while the auto-download setting is on. */
     private fun autoSave(web: VkWebSession) {
         val music = web.music ?: return
-        val player = music.player?.takeIf { it.playing } ?: return
+        if (music.player?.playing != true) return
         val source = music.source?.takeIf { it != MusicSource.SEARCH } ?: return
-        val track = player.title to player.artist
-        if (saving != null || track == autoSaved) return
-        val row = music.rows.firstOrNull { it.title == player.title && it.artist == player.artist } ?: return
-        autoSaved = track
-        saveTrack(source, row, quiet = true)
+        val row = music.currentRow() ?: return
+        val attempt = autoSaveAttempt?.takeIf { it.key == row.key }
+            ?: AutoSaveAttempt(row.key).also { autoSaveAttempt = it }
+        if (saving != null || attempt.count >= 2 || SystemClock.elapsedRealtime() < attempt.retryAfter) return
+        if (favorites.any { it.key == row.key }) {
+            attempt.count = 2
+            return
+        }
+        attempt.count++
+        saveTrack(source, row) { attempt.retryAfter = SystemClock.elapsedRealtime() + 5_000 }
     }
 
-    fun saveTrack(source: MusicSource, row: MusicRow, quiet: Boolean = false) {
+    fun saveTrack(source: MusicSource, row: MusicRow) = saveTrack(source, row, null)
+
+    private fun saveTrack(source: MusicSource, row: MusicRow, onAutoFailure: (() -> Unit)?) {
         val web = session ?: return
         if (saving != null || favorites.any { it.key == row.key }) return
         saving = row.key
-        if (!quiet) offlineNotice = null
+        if (onAutoFailure == null) offlineNotice = null
         work.launch {
             try {
                 val saved = library.save(row) { audio, cover -> web.downloadTrack(source, row, audio, cover) }
@@ -171,7 +154,8 @@ internal class PlaybackProbeService : Service() {
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                if (!quiet) offlineNotice = "Не удалось сохранить трек. Попробуйте ещё раз"
+                if (onAutoFailure != null) onAutoFailure()
+                else offlineNotice = "Не удалось сохранить трек. Попробуйте ещё раз"
             } finally {
                 saving = null
             }
@@ -225,7 +209,6 @@ internal class PlaybackProbeService : Service() {
             onRendererGone = { if (!usingOffline) stopProbe() },
         ).also {
             session = it
-            it.setEqualizer(equalizer)
         }
         if (view.parent === host) return
         (view.parent as? ViewGroup)?.removeView(view)

@@ -61,7 +61,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import local.vkprototype.BuildConfig
 import local.vkprototype.data.AvailableRelease
-import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.autoDownloadKey
 import local.vkprototype.data.downloadReleaseApk
@@ -73,6 +72,7 @@ import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
+import local.vkprototype.vkweb.currentRow
 import org.json.JSONException
 import java.io.File
 import java.io.IOException
@@ -117,7 +117,6 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val showLogin = loginInProgress && session?.loginPageVisible == true && !settingsOpen && !favoritesSelected
     var showPlayer by rememberSaveable { mutableStateOf(false) }
-    var equalizerOpen by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
@@ -329,11 +328,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val savedKeys = remember(favorites) { favorites.mapTo(mutableSetOf()) { it.key } }
     val actionPending = session?.trackActionPending == true
 
-    val currentRow = if (localTrack == null && player != null) {
-        snapshot?.rows?.firstOrNull { it.title == player.title && it.artist == player.artist }
-    } else null
+    val currentRow = if (localTrack == null) snapshot?.currentRow() else null
     val currentSaved = localTrack ?: currentRow?.let { row -> favorites.firstOrNull { it.key == row.key } }
-        ?: player?.let { playing -> favorites.firstOrNull { it.title == playing.title && it.artist == playing.artist } }
     val listSource = snapshot?.source
     val playerActions = listOf(
         when {
@@ -359,7 +355,6 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 }
             else -> PlayerAction(AppIcons.Download, "Скачать", enabled = false) {}
         },
-        PlayerAction(AppIcons.Tune, "Эквалайзер", active = owner?.equalizer?.enabled == true) { equalizerOpen = true },
     )
 
     val message = notice ?: owner?.offlineNotice ?: offline?.error
@@ -459,8 +454,6 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                             SettingsScreen(
                                                 theme = theme,
                                                 onTheme = { savePreference(themeKey, it) },
-                                                equalizer = owner?.equalizer ?: EqualizerSettings(),
-                                                onEqualizer = { equalizerOpen = true },
                                                 downloads = downloads,
                                                 onDownloads = {
                                                     settingsOpen = false
@@ -528,7 +521,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     "Найдите музыку", "Введите название трека или исполнителя")
                                                 listMatching && snapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(target) {
                                                     MusicList(
-                                                        list, snapshot.rows, query, player, actionPending, savedKeys, owner?.saving,
+                                                        list, snapshot.rows, query, currentRow, player?.playing == true, actionPending, savedKeys, owner?.saving,
                                                         loadMore = { session.loadMore(list) },
                                                         inspectSearchRows = session::inspectSearchRows,
                                                         onRowClick = { row, current ->
@@ -685,9 +678,6 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 )
             }
 
-            if (equalizerOpen && owner != null) {
-                EqualizerSheet(owner.equalizer, owner::updateEqualizer) { equalizerOpen = false }
-            }
             pendingRemoval?.let { track ->
                 AlertDialog(
                     onDismissRequest = { pendingRemoval = null },

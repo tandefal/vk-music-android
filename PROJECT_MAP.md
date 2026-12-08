@@ -4,7 +4,7 @@
 
 **Текущая стадия** — опубликован v0.2.9 с вкладкой «Загрузки», именем «Мой VK» и адаптивной иконкой. Приложение использует Kotlin, Compose, Material 3, Android WebView и AndroidX WebKit, минимум Android 8.0 (API 26). Стабильность онлайн-автоперехода с выключенным экраном остаётся открытым вопросом. [Последний опубликованный выпуск](https://github.com/tandefal/vk-music-android/releases/tag/v0.2.9)
 
-В ветке `redesign` — новый интерфейс по референсу, действия с треком в плеере, перемешивание, эквалайзер, автозагрузка и раздел загрузок в настройках. Ветка не выпущена, эквалайзер онлайн-треков и автозагрузка на телефоне не проверены.
+В ветке `redesign` — новый интерфейс по референсу, действия с треком в плеере, перемешивание, автозагрузка и раздел загрузок в настройках. Ветка не выпущена, автозагрузка на телефоне ещё не проверена.
 
 ## Существующие файлы
 
@@ -20,20 +20,20 @@
 | [MainActivity.kt](app/src/main/java/local/vkprototype/ui/MainActivity.kt), [MusicScreen.kt](app/src/main/java/local/vkprototype/ui/MusicScreen.kt) | Подключение сервиса, нижняя навигация «Моя музыка», «Чарт», «Загрузки», «Поиск», шапка с настройками, действия трека, подтверждения и уведомления |
 | [Theme.kt](app/src/main/java/local/vkprototype/ui/Theme.kt), [Icons.kt](app/src/main/java/local/vkprototype/ui/Icons.kt) | Светлая и тёмная палитры, типографика, формы и векторные иконки Material Symbols |
 | [Tracks.kt](app/src/main/java/local/vkprototype/ui/Tracks.kt), [Player.kt](app/src/main/java/local/vkprototype/ui/Player.kt) | Строка трека с обложкой и отметкой загрузки, списки, заглушки состояний, мини-плеер и полноэкранный плеер |
-| [Settings.kt](app/src/main/java/local/vkprototype/ui/Settings.kt), [Equalizer.kt](app/src/main/java/local/vkprototype/ui/Equalizer.kt) | Экран настроек и шторка эквалайзера |
-| [data/Settings.kt](app/src/main/java/local/vkprototype/data/Settings.kt), [EqualizerSettings.kt](app/src/main/java/local/vkprototype/data/EqualizerSettings.kt) | Общее хранилище DataStore для экрана и сервиса, ключи настроек, полосы и пресеты эквалайзера |
+| [Settings.kt](app/src/main/java/local/vkprototype/ui/Settings.kt) | Экран настроек |
+| [data/Settings.kt](app/src/main/java/local/vkprototype/data/Settings.kt) | Общее хранилище DataStore для темы и автозагрузки |
 | [ic_launcher.xml](app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml), [app/src/debug](app/src/debug) | Адаптивный значок приложения. Отладочная сборка ставится рядом с релизом как «Мой VK (тест)» |
 | [VkWebSession.kt](app/src/main/java/local/vkprototype/vkweb/VkWebSession.kt) | WebView, видимый только при входе, прямая загрузка коллекции, штатный выход VK в фоне, команды плеера и обработка ошибок |
 | [VkAdBlock.kt](app/src/main/java/local/vkprototype/vkweb/VkAdBlock.kt), [правила](app/src/main/assets/vk-adblock.txt) | Фильтр запросов музыкального WebView на базе adblock-client и AdGuard Russian filter |
 | [VkPlayerCommand.kt](app/src/main/java/local/vkprototype/vkweb/VkPlayerCommand.kt) | DOM-команды и чтение доступных действий мобильного плеера VK |
-| [VkMusic.kt](app/src/main/java/local/vkprototype/vkweb/VkMusic.kt), [VkEqualizer.kt](app/src/main/java/local/vkprototype/vkweb/VkEqualizer.kt) | Скрипт снимка музыкального раздела VK с обложками строк и прогрессом аудиоэлемента, разбор пакета нативным клиентом. Эквалайзер онлайн-треков через Web Audio |
+| [VkMusic.kt](app/src/main/java/local/vkprototype/vkweb/VkMusic.kt) | Скрипт снимка музыкального раздела VK с обложками строк и прогрессом аудиоэлемента, разбор пакета нативным клиентом. |
 | [VkCollectionAction.kt](app/src/main/java/local/vkprototype/vkweb/VkCollectionAction.kt) | Действия со строками мобильного VK, проверка сохранённых треков и подтверждение изменений коллекции |
 | [VkOfflineDownload.kt](app/src/main/java/local/vkprototype/vkweb/VkOfflineDownload.kt) | Получение DASH-манифеста выбранной записи без запуска веб-плеера и загрузка целого аудиообъекта |
-| [OfflineLibrary.kt](app/src/main/java/local/vkprototype/data/OfflineLibrary.kt), [OfflinePlayer.kt](app/src/main/java/local/vkprototype/playback/OfflinePlayer.kt) | Хранение раздела «Загрузки» во внутренней папке приложения, локальное воспроизведение через `MediaPlayer` и системный эквалайзер его аудиосессии |
-| [PlaybackProbeService.kt](app/src/main/java/local/vkprototype/playback/PlaybackProbeService.kt), [TrackArtwork.kt](app/src/main/java/local/vkprototype/data/TrackArtwork.kt) | Владелец WebView и локального плеера. Общая MediaSession и уведомление `mediaPlayback` для управления из шторки и с экрана блокировки. Сервис хранит настройки эквалайзера и скачивает играющий трек при включённой автозагрузке. Обложки для системного и экранного плееров и списков загружает общий декодер с кэшем в памяти |
+| [OfflineLibrary.kt](app/src/main/java/local/vkprototype/data/OfflineLibrary.kt), [OfflinePlayer.kt](app/src/main/java/local/vkprototype/playback/OfflinePlayer.kt) | Хранение раздела «Загрузки» во внутренней папке приложения, локальное воспроизведение через `MediaPlayer` |
+| [PlaybackProbeService.kt](app/src/main/java/local/vkprototype/playback/PlaybackProbeService.kt), [TrackArtwork.kt](app/src/main/java/local/vkprototype/data/TrackArtwork.kt) | Владелец WebView и локального плеера. Общая MediaSession и уведомление `mediaPlayback` для управления из шторки и с экрана блокировки. Сервис скачивает однозначно определённый играющий трек при включённой автозагрузке и повторяет неудачную попытку один раз. Обложки для системного и экранного плееров и списков загружает общий декодер с кэшем в памяти |
 | [AppRelease.kt](app/src/main/java/local/vkprototype/data/AppRelease.kt), [android.yml](.github/workflows/android.yml) | Манифест обновления, скачивание и проверка APK, сборка, подпись и выпуск APK из тега |
 | [UpdateFileProvider.kt](app/src/main/java/local/vkprototype/data/UpdateFileProvider.kt), [update_file_paths.xml](app/src/main/res/xml/update_file_paths.xml) | Временный доступ системного установщика к APK в кэше приложения |
-| [app/src/test](app/src/test) | Модульные проверки музыкальных снимков, настроек эквалайзера, склонения числа треков, манифеста и контрольной суммы обновления |
+| [app/src/test](app/src/test) | Модульные проверки музыкальных снимков, склонения числа треков, манифеста и контрольной суммы обновления |
 
 ## Навигатор
 

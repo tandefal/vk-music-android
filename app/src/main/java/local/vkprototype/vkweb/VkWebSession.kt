@@ -25,7 +25,6 @@ import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import local.vkprototype.R
-import local.vkprototype.data.EqualizerSettings
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -93,8 +92,6 @@ internal class VkWebSession(
     }
     private var playbackRequested = false
     private var documentGeneration = 0
-    private var equalizer = EqualizerSettings()
-    private var appliedEqualizer: Pair<Int, EqualizerSettings>? = null
     private var browser by mutableStateOf<WebView?>(try {
         WebView(context)
     } catch (_: RuntimeException) {
@@ -336,28 +333,12 @@ internal class VkWebSession(
             """) {}
         }
         if (!musicRoute) return
-        applyEqualizer()
         val snapshot = music
         if (!trackActionPending && snapshot?.source == MusicSource.SEARCH &&
             SystemClock.uptimeMillis() >= searchProbeResumeAt) {
             view.evaluateJavascript(searchMembershipScript(snapshot.query, searchMembershipLimit), null)
         }
         view.evaluateJavascript(musicSnapshotScript(documentGeneration), null)
-    }
-
-    fun setEqualizer(settings: EqualizerSettings) {
-        equalizer = settings
-        applyEqualizer()
-    }
-
-    private fun applyEqualizer() {
-        val view = browser ?: return
-        // Without the mute API pages need a user gesture to start audio, so a Web Audio graph would stay suspended and silent.
-        if (!canMute || !musicRoute || !equalizer.enabled && appliedEqualizer?.first != documentGeneration) return
-        val applied = documentGeneration to equalizer
-        if (appliedEqualizer == applied) return
-        appliedEqualizer = applied
-        view.evaluateJavascript(equalizerScript(equalizer), null)
     }
 
     fun inspectSearchRows(count: Int) {

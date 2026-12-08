@@ -38,6 +38,11 @@ internal data class MusicSnapshot(
     val player: OnlinePlayer?,
 )
 
+internal fun MusicSnapshot.currentRow(): MusicRow? {
+    val player = player ?: return null
+    return rows.singleOrNull { it.title == player.title && it.artist == player.artist }
+}
+
 internal fun parseMusicSnapshot(json: JSONObject): MusicSnapshot {
     val source = MusicSource.entries.find { it.name == json.optString("source") }
     val tracks = json.optJSONArray("rows")
