@@ -26,13 +26,14 @@
 | [VkWebSession.kt](app/src/main/java/local/vkprototype/vkweb/VkWebSession.kt) | WebView, видимый только при входе, прямая загрузка коллекции, штатный выход VK в фоне, команды плеера и обработка ошибок |
 | [VkAdBlock.kt](app/src/main/java/local/vkprototype/vkweb/VkAdBlock.kt), [правила](app/src/main/assets/vk-adblock.txt) | Фильтр запросов музыкального WebView на базе adblock-client и AdGuard Russian filter |
 | [VkPlayerCommand.kt](app/src/main/java/local/vkprototype/vkweb/VkPlayerCommand.kt) | DOM-команды и чтение доступных действий мобильного плеера VK |
-| [VkMusic.kt](app/src/main/java/local/vkprototype/vkweb/VkMusic.kt) | Скрипт снимка музыкального раздела VK с обложками строк и прогрессом аудиоэлемента, разбор пакета нативным клиентом. |
+| [VkMusic.kt](app/src/main/java/local/vkprototype/vkweb/VkMusic.kt) | Скрипт снимка музыкального раздела VK с обложками строк и позицией по ползунку VK, разбор пакета нативным клиентом. |
 | [VkCollectionAction.kt](app/src/main/java/local/vkprototype/vkweb/VkCollectionAction.kt) | Действия со строками мобильного VK, проверка сохранённых треков и подтверждение изменений коллекции |
 | [VkOfflineDownload.kt](app/src/main/java/local/vkprototype/vkweb/VkOfflineDownload.kt) | Получение DASH-манифеста выбранной записи без запуска веб-плеера и загрузка целого аудиообъекта |
 | [OfflineLibrary.kt](app/src/main/java/local/vkprototype/data/OfflineLibrary.kt), [OfflinePlayer.kt](app/src/main/java/local/vkprototype/playback/OfflinePlayer.kt) | Хранение раздела «Загрузки» во внутренней папке приложения, локальное воспроизведение через `MediaPlayer` |
 | [PlaybackProbeService.kt](app/src/main/java/local/vkprototype/playback/PlaybackProbeService.kt), [TrackArtwork.kt](app/src/main/java/local/vkprototype/data/TrackArtwork.kt) | Владелец WebView и локального плеера. Общая MediaSession и уведомление `mediaPlayback` для управления из шторки и с экрана блокировки. Сервис скачивает однозначно определённый играющий трек при включённой автозагрузке и повторяет неудачную попытку один раз. Обложки для системного и экранного плееров и списков загружает общий декодер с кэшем в памяти |
 | [AppRelease.kt](app/src/main/java/local/vkprototype/data/AppRelease.kt), [android.yml](.github/workflows/android.yml) | Манифест обновления, скачивание и проверка APK, сборка, подпись и выпуск APK из тега |
 | [UpdateFileProvider.kt](app/src/main/java/local/vkprototype/data/UpdateFileProvider.kt), [update_file_paths.xml](app/src/main/res/xml/update_file_paths.xml) | Временный доступ системного установщика к APK в кэше приложения |
+| [AppNotice.kt](app/src/main/java/local/vkprototype/data/AppNotice.kt) | Отдельное событие для каждого показа сообщения плеера или интерфейса |
 | [app/src/test](app/src/test) | Модульные проверки музыкальных снимков, склонения числа треков, манифеста и контрольной суммы обновления |
 
 ## Навигатор

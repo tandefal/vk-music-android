@@ -162,23 +162,14 @@ internal fun musicScript(body: String): String = """
 
 internal fun musicSnapshotScript(generation: Int): String = musicScript("""
     if (!window.vkAndroidMusic) return false;
-    // VK's audio element is not in the DOM; remember it on play() so progress is known while VK's player is collapsed.
-    if (!window.vkAndroidMediaHook) {
-        window.vkAndroidMediaHook = true;
-        const play = HTMLMediaElement.prototype.play;
-        HTMLMediaElement.prototype.play = function () {
-            window.vkAndroidMedia = this;
-            return play.apply(this, arguments);
-        };
-    }
-    const media = window.vkAndroidMedia;
-    const mediaDuration = media && Number.isFinite(media.duration) && media.duration > 0 ? media.duration : null;
     const bar = expanded('progressBar');
     const slider = bar?.matches('[role=slider]') ? bar : bar?.querySelector('[role=slider]');
     const fraction = (el) => {
-        const value = Number(el?.getAttribute('aria-valuenow'));
-        const max = Number(el?.getAttribute('aria-valuemax'));
-        return el && max > 0 && value >= 0 && value <= max ? value / max : null;
+        const rawValue = el?.getAttribute('aria-valuenow')?.trim();
+        if (!rawValue) return null;
+        const value = Number(rawValue);
+        const max = Number(el.getAttribute('aria-valuemax'));
+        return Number.isFinite(max) && max > 0 && value >= 0 && value <= max ? value / max : null;
     };
     const mode = (el) => {
         const pressed = el?.getAttribute('aria-pressed');
@@ -201,7 +192,7 @@ internal fun musicSnapshotScript(generation: Int): String = musicScript("""
     let activeTrack;
     try { if (matchingRows.length === 1) activeTrack = JSON.parse(matchingRows[0].dataset.audio); } catch (_) {}
     const knownDuration = playedSeconds !== null && remainingSeconds !== null ? playedSeconds + remainingSeconds :
-        Number(activeTrack?.[5]) || mediaDuration;
+        Number(activeTrack?.[5]);
     const durationMs = knownDuration > 0 ? Math.round(knownDuration * 1000) : null;
     const cover = expanded('photoImage')?.style.backgroundImage.match(/^url\(["']?(https:[^"')]+)["']?\)$/)?.[1] ||
         (typeof activeTrack?.[14] === 'string' ? activeTrack[14].split(',').find(value => value.startsWith('https:')) : null);
@@ -232,10 +223,9 @@ internal fun musicSnapshotScript(generation: Int): String = musicScript("""
         version: 1, generation: $generation, source, query: query.slice(0, 160), rows,
         player: title ? {
             title, artist,
-            position: fraction(slider) ?? (mediaDuration ? Math.min(1, media.currentTime / mediaDuration) : null),
+            position: fraction(slider),
             buffered: loaded.endsWith('%') ? Number.parseFloat(loaded) / 100 : null,
-            elapsed, remaining, durationMs, positionMs: playedSeconds !== null ? playedSeconds * 1000 :
-                mediaDuration ? Math.round(Math.min(media.currentTime, mediaDuration) * 1000) : null,
+            elapsed, remaining, durationMs, positionMs: playedSeconds === null ? null : playedSeconds * 1000,
             canSeek: enabled(bar) && !bar.classList.contains('AudioPlayerBottomExpanded__progressBar--disabled'),
             playing: enabled(expanded('pause') || collapsed('pause')),
             expanded: !!expanded('handle'), cover, shuffle: mode(expanded('shuffle')), repeat: mode(expanded('repeat'))

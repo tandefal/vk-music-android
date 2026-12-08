@@ -11,6 +11,7 @@ import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import local.vkprototype.data.AppNotice
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
@@ -35,7 +36,7 @@ internal class OfflinePlayer(private val context: Context, private val queue: ()
         private set
     var state by mutableStateOf<OnlinePlayer?>(null)
         private set
-    var error by mutableStateOf<String?>(null)
+    var error by mutableStateOf<AppNotice?>(null)
         private set
 
     private val update = object : Runnable {
@@ -43,6 +44,10 @@ internal class OfflinePlayer(private val context: Context, private val queue: ()
             refresh()
             if (engine?.isPlaying == true) handler.postDelayed(this, 350)
         }
+    }
+
+    fun dismissError(shown: AppNotice) {
+        if (error === shown) error = null
     }
 
     fun play(item: OfflineTrack) {
@@ -155,7 +160,7 @@ internal class OfflinePlayer(private val context: Context, private val queue: ()
 
     private fun fail() {
         stop()
-        error = "Не удалось воспроизвести сохранённый трек"
+        error = AppNotice("Не удалось воспроизвести сохранённый трек")
     }
 
     private fun refresh() {

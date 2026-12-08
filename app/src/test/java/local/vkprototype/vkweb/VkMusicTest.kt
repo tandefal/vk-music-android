@@ -84,4 +84,20 @@ class VkMusicTest {
         """))
         assertNull(missing.currentRow())
     }
+
+    @Test fun missingPositionStaysUnknownAndZeroOrKnownPositionIsPreserved() {
+        fun parsedPlayer(playerJson: String) = parseMusicSnapshot(JSONObject("""{"player":$playerJson}""")).player
+
+        val missing = requireNotNull(parsedPlayer("""{"title":"Track"}"""))
+        assertNull(missing.position)
+        assertNull(missing.positionMs)
+
+        val zero = requireNotNull(parsedPlayer("""{"title":"Track","position":0,"positionMs":0}"""))
+        assertEquals(0f, zero.position)
+        assertEquals(0L, zero.positionMs)
+
+        val known = requireNotNull(parsedPlayer("""{"title":"Track","position":0.5,"positionMs":125000}"""))
+        assertEquals(0.5f, known.position)
+        assertEquals(125000L, known.positionMs)
+    }
 }

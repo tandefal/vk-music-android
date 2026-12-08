@@ -30,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import local.vkprototype.R
+import local.vkprototype.data.AppNotice
 import local.vkprototype.data.OfflineLibrary
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.autoDownloadKey
@@ -61,7 +62,7 @@ internal class PlaybackProbeService : Service() {
         private set
     var saving by mutableStateOf<String?>(null)
         private set
-    var offlineNotice by mutableStateOf<String?>(null)
+    var offlineNotice by mutableStateOf<AppNotice?>(null)
         private set
     private var mediaSession: MediaSession? = null
     private var usingOffline = false
@@ -140,6 +141,10 @@ internal class PlaybackProbeService : Service() {
         saveTrack(source, row) { attempt.retryAfter = SystemClock.elapsedRealtime() + 5_000 }
     }
 
+    fun dismissOfflineNotice(shown: AppNotice) {
+        if (offlineNotice === shown) offlineNotice = null
+    }
+
     fun saveTrack(source: MusicSource, row: MusicRow) = saveTrack(source, row, null)
 
     private fun saveTrack(source: MusicSource, row: MusicRow, onAutoFailure: (() -> Unit)?) {
@@ -155,7 +160,7 @@ internal class PlaybackProbeService : Service() {
                 throw error
             } catch (_: Exception) {
                 if (onAutoFailure != null) onAutoFailure()
-                else offlineNotice = "Не удалось сохранить трек. Попробуйте ещё раз"
+                else offlineNotice = AppNotice("Не удалось сохранить трек. Попробуйте ещё раз")
             } finally {
                 saving = null
             }
@@ -198,7 +203,7 @@ internal class PlaybackProbeService : Service() {
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                offlineNotice = "Не удалось удалить сохранённый трек"
+                offlineNotice = AppNotice("Не удалось удалить сохранённый трек")
             }
         }
     }

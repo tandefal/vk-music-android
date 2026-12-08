@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import local.vkprototype.BuildConfig
+import local.vkprototype.data.AppNotice
 import local.vkprototype.data.AvailableRelease
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.autoDownloadKey
@@ -120,7 +121,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     var draft by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
-    var notice by remember { mutableStateOf<String?>(null) }
+    var reloadRequest by remember { mutableIntStateOf(0) }
+    var notice by remember { mutableStateOf<AppNotice?>(null) }
     var pendingRemoval by remember(session) { mutableStateOf<MusicRow?>(null) }
     var pendingOfflineRemoval by remember { mutableStateOf<OfflineTrack?>(null) }
     var generation by remember { mutableIntStateOf(0) }
@@ -131,11 +133,15 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     var updateApkPath by rememberSaveable { mutableStateOf<String?>(null) }
     val section = if (favoritesSelected) Section.DOWNLOADS else Section.entries.first { it.source == source }
 
+    fun showNotice(text: String) {
+        notice = AppNotice(text)
+    }
+
     fun openUpdateInstaller() {
         val apk = updateApkPath?.let(::File)
         if (apk?.isFile != true) {
             updateApkPath = null
-            notice = "Файл обновления недоступен. Скачайте его снова"
+            showNotice("Файл обновления недоступен. Скачайте его снова")
             return
         }
         try {
@@ -145,15 +151,15 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             })
         } catch (_: ActivityNotFoundException) {
-            notice = "Установщик Android недоступен"
+            showNotice("Установщик Android недоступен")
         } catch (_: SecurityException) {
-            notice = "Android заблокировал запуск установки"
+            showNotice("Android заблокировал запуск установки")
         }
     }
 
     val allowUpdateInstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (context.packageManager.canRequestPackageInstalls()) openUpdateInstaller()
-        else notice = "Разрешите установку из этого приложения в настройках Android"
+        else showNotice("Разрешите установку из этого приложения в настройках Android")
     }
 
     fun installUpdate() {
@@ -166,9 +172,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     Uri.fromParts("package", context.packageName, null),
                 ))
             } catch (_: ActivityNotFoundException) {
-                notice = "Настройки разрешения установки недоступны"
+                showNotice("Настройки разрешения установки недоступны")
             } catch (_: SecurityException) {
-                notice = "Android заблокировал запрос разрешения установки"
+                showNotice("Android заблокировал запрос разрешения установки")
             }
         }
     }
@@ -188,7 +194,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         updateApkPath = apk.path
                         lifecycle.withResumed { installUpdate() }
                     } catch (_: IOException) {
-                        notice = "Не удалось скачать или проверить обновление"
+                        showNotice("Не удалось скачать или проверить обновление")
                     } finally {
                         downloadProgress = null
                     }
@@ -197,7 +203,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
             else -> {
                 checkingRelease = true
                 scope.launch {
-                    notice = try {
+                    val message = try {
                         val latest = readLatestRelease(BuildConfig.RELEASE_REPOSITORY)
                         if (latest.code > BuildConfig.VERSION_CODE) {
                             availableRelease = latest
@@ -210,6 +216,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     } finally {
                         checkingRelease = false
                     }
+                    message?.let { showNotice(it) }
                 }
             }
         }
@@ -220,12 +227,12 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
             try {
                 context.settingsStore.edit { it[key] = value }
             } catch (_: IOException) {
-                notice = "Не удалось сохранить настройку"
+                showNotice("Не удалось сохранить настройку")
             }
         }
     }
 
-    fun select(next: MusicSource) {
+    fun select(next: MusicSource, reload: Boolean = false) {
         // Navigating now would drop the collection change VK is still confirming.
         if (session?.trackActionPending == true) return
         favoritesSelected = false
@@ -234,10 +241,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         // Without a VK session the tab still opens and shows the sign-in state; the effect below loads it after sign-in.
         if (loginInProgress || loginRequired || signingOut) return
         loading = true
+        if (reload) reloadRequest++
         when (next) {
-            MusicSource.COLLECTION -> session?.openCollection()
-            MusicSource.CHART -> if (snapshot?.source != next) session?.openChart()
-            MusicSource.SEARCH -> if (query.isNotBlank() && snapshot?.query != query) session?.search(query)
+            MusicSource.COLLECTION -> session?.openCollection(reload)
+            MusicSource.CHART -> if (reload || snapshot?.source != next) session?.openChart()
+            MusicSource.SEARCH -> if (query.isNotBlank() && (reload || snapshot?.source != next || snapshot.query != query)) {
+                session?.search(query)
+            }
         }
     }
 
@@ -245,7 +255,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         if (session?.trackActionPending == true) return
         query = draft.trim()
         focus.clearFocus()
-        if (query.isNotBlank()) select(MusicSource.SEARCH)
+        if (query.isNotBlank()) select(MusicSource.SEARCH, reload = true)
     }
 
     fun openLogin() {
@@ -255,31 +265,33 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
 
     fun fullPlayer(open: Boolean) {
         showPlayer = open
-        if (localTrack == null) session?.showPlayer(open) { if (!it && open) notice = "Плеер VK не развернулся" }
+        if (localTrack == null) session?.showPlayer(open) { if (!it && open) showNotice("Плеер VK не развернулся") }
     }
 
     fun command(command: VkPlayerCommand, percent: Int = 0) {
         notice = null
         owner?.command(command, percent) {
-            if (!it) notice = "Команда VK сейчас недоступна"
+            if (!it) showNotice("Команда VK сейчас недоступна")
         }
     }
 
     fun toggleMode(repeat: Boolean) {
         if (localTrack != null) offline?.mode(repeat)
-        else session?.changeMode(repeat) { if (!it) notice = "Режим VK недоступен" }
+        else session?.changeMode(repeat) { if (!it) showNotice("Режим VK недоступен") }
     }
 
     fun changeCollection(from: MusicSource, listQuery: String, track: MusicRow) {
         notice = null
         session?.changeCollection(from, listQuery, track) { success ->
-            if (!success) notice = if (from == MusicSource.COLLECTION) "VK не подтвердил удаление трека"
-            else "VK не подтвердил добавление трека"
+            if (!success) showNotice(
+                if (from == MusicSource.COLLECTION) "VK не подтвердил удаление трека"
+                else "VK не подтвердил добавление трека",
+            )
         }
     }
 
     fun save(from: MusicSource, row: MusicRow) {
-        if (from == MusicSource.SEARCH) notice = "Из поиска скачать нельзя: добавьте трек в «Мою музыку» и скачайте его там"
+        if (from == MusicSource.SEARCH) showNotice("Из поиска скачать нельзя: добавьте трек в «Мою музыку» и скачайте его там")
         else owner?.saveTrack(from, row)
     }
 
@@ -298,7 +310,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
 
     val matching = snapshot?.source == source && (source != MusicSource.SEARCH || snapshot.query == query)
-    LaunchedEffect(source, query, matching, snapshot?.rows?.size) {
+    LaunchedEffect(source, query, reloadRequest, matching, snapshot?.rows?.size) {
         if (matching && snapshot?.rows?.isNotEmpty() == true) loading = false
         else {
             delay(7_000)
@@ -358,15 +370,14 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     )
 
     val message = notice ?: owner?.offlineNotice ?: offline?.error
-    // Service notices cannot be cleared from here, so shown ones are hidden until all notices are gone.
-    val dismissed = remember { mutableStateListOf<String>() }
     LaunchedEffect(message) {
-        if (message == null) {
-            dismissed.clear()
-        } else {
-            delay(4_000)
-            dismissed += message
-            if (notice == message) notice = null
+        if (message == null) return@LaunchedEffect
+        delay(4_000)
+        when (message) {
+            notice -> notice = null
+            owner?.offlineNotice -> owner?.dismissOfflineNotice(message)
+            offline?.error -> offline?.dismissError(message)
+            else -> Unit
         }
     }
 
@@ -529,7 +540,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                             else {
                                                                 notice = null
                                                                 owner?.playOnline(list, snapshot.query, row) {
-                                                                    if (!it) notice = "Трек сейчас недоступен в VK"
+                                                                    if (!it) showNotice("Трек сейчас недоступен в VK")
                                                                 }
                                                             }
                                                         },
@@ -599,7 +610,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     },
                                                     if (listMatching) null else "Проверьте подключение и вход в аккаунт",
                                                 ) {
-                                                    OutlinedButton(onClick = { select(list) }) { Text("Повторить") }
+                                                    OutlinedButton(onClick = { select(list, reload = true) }) { Text("Повторить") }
                                                     if (!listMatching || list == MusicSource.COLLECTION) {
                                                         TextButton(onClick = { openLogin() }) { Text("Войти в VK") }
                                                     }
@@ -672,7 +683,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 }
 
                 NoticeBanner(
-                    message?.takeIf { it !in dismissed },
+                    message?.text,
                     Modifier.align(Alignment.BottomCenter).safeDrawingPadding()
                         .padding(bottom = if (showPlayer) 24.dp else if (player != null) 152.dp else 92.dp),
                 )

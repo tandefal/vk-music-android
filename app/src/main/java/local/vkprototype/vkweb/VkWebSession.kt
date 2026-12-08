@@ -288,13 +288,14 @@ internal class VkWebSession(
         return true
     }
 
-    fun openCollection() {
-        if (music?.source == MusicSource.COLLECTION) return
-        if (collectionNeedsReload || !musicRoute || music?.source == MusicSource.CHART) {
-            val preview = collectionPreview
+    fun openCollection(reload: Boolean = false) {
+        if (!reload && music?.source == MusicSource.COLLECTION) return
+        if (reload || collectionNeedsReload || !musicRoute || music?.source == MusicSource.CHART) {
+            val preview = collectionPreview.takeUnless { reload }
             val url = if (bridgeAvailable) collectionDataUrl else collectionUrl
             if (open(url)) {
                 collectionNeedsReload = false
+                if (reload) collectionPreview = null
                 music = preview
             }
         } else {
