@@ -129,6 +129,9 @@ internal class NativePlayer(
         refresh()
     }
 
+    /** Where playback is now, in milliseconds, for visuals that follow the music; 0 before the track is ready. */
+    fun position(): Int = engine?.takeIf { ready }?.currentPosition ?: 0
+
     fun stop() {
         releaseEngine()
         abandonFocus()

@@ -41,9 +41,11 @@ import local.vkprototype.data.equalizerKey
 import local.vkprototype.data.loadTrackArtwork
 import local.vkprototype.data.settingsStore
 import local.vkprototype.ui.MainActivity
+import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
+import local.vkprototype.vkweb.VkApiError
 import local.vkprototype.vkweb.VkPlayerCommand
 import local.vkprototype.vkweb.VkPlayerControls
 import local.vkprototype.vkweb.VkWebSession
@@ -70,6 +72,10 @@ internal class PlaybackProbeService : Service() {
     val currentDownload: OfflineTrack? get() = player.track.takeIf { online == null }
     private val playbackCache by lazy { File(cacheDir, "playback-audio") }
     private var playbackJob: Job? = null
+    /** Not observable by itself: the job always ends together with a change of [online], the player state or a notice. */
+    val preparing: Boolean get() = playbackJob?.isActive == true
+    var mixStarting by mutableStateOf(false)
+        private set
     private var playWhenReady = true
     private var onlineQueue = emptyList<MusicRow>()
     private var queueOffset: Int? = null
@@ -203,6 +209,32 @@ internal class PlaybackProbeService : Service() {
         playOnlineTrack(OnlineTrack(source, query, row), onResult)
     }
 
+    /** Starts VK Mix with [options] from its settings; an empty string plays the mix VK picks by itself. */
+    fun playMix(options: String) {
+        val web = session ?: return
+        if (mixStarting) return
+        queuePageJob?.cancel()
+        offlineNotice = null
+        mixStarting = true
+        queuePageJob = work.launch {
+            try {
+                val page = web.loadQueuePage(MusicListKey.of(MusicSource.MIX, options), 0)
+                ensureActive()
+                val first = page.rows.firstOrNull() ?: throw IOException("VK returned an empty mix")
+                onlineQueue = page.rows
+                queueOffset = page.nextOffset
+                queuePageJob = null
+                playOnlineTrack(OnlineTrack(MusicSource.MIX, options, first))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                offlineNotice = "Не удалось запустить микс" + ((error as? VkApiError)?.let { " (код VK ${it.code})" } ?: "")
+            } finally {
+                mixStarting = false
+            }
+        }
+    }
+
     private fun playOnlineTrack(track: OnlineTrack, onResult: (Boolean) -> Unit = {}) {
         val web = session ?: return onResult(false)
         queuePageJob?.cancel()
@@ -254,11 +286,13 @@ internal class PlaybackProbeService : Service() {
                 onlineQueue = recent.rows
                 queueOffset = recent.nextOffset
             }
+            // The mix is random already, and shuffling inside one batch would never ask VK for the next.
+            val random = shuffle && current.source != MusicSource.MIX
             val index = onlineQueue.indexOfFirst { it.key == current.row.key }
-            if (delta > 0 && !shuffle && index == onlineQueue.lastIndex && queueOffset != null) {
+            if (delta > 0 && !random && index == onlineQueue.lastIndex && queueOffset != null) {
                 return loadNextForQueue(current)
             }
-            val next = adjacent(onlineQueue, onlineQueue.getOrNull(index), delta, wrap, shuffle) ?: return false
+            val next = adjacent(onlineQueue, onlineQueue.getOrNull(index), delta, wrap, random) ?: return false
             playOnlineTrack(current.copy(row = next))
         } else {
             val next = adjacent(favorites, player.track, delta, wrap, shuffle) ?: return false
@@ -275,8 +309,10 @@ internal class PlaybackProbeService : Service() {
             try {
                 var cursor: Int? = offset
                 val seen = onlineQueue.mapTo(mutableSetOf()) { it.key }
-                while (cursor != null) {
-                    val page = web.loadCollectionPage(cursor)
+                // The mix never runs out, so batches of repeats stop after a few requests instead of looping.
+                var attempts = if (current.source == MusicSource.MIX) 3 else Int.MAX_VALUE
+                while (cursor != null && attempts-- > 0) {
+                    val page = web.loadQueuePage(MusicListKey.of(current.source, current.query), cursor)
                     ensureActive()
                     if (online !== current) return@launch
                     queueOffset = page.nextOffset

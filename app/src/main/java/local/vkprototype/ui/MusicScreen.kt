@@ -69,19 +69,27 @@ import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.autoDownloadKey
 import local.vkprototype.data.downloadReleaseApk
+import local.vkprototype.data.mixLabelKey
+import local.vkprototype.data.mixOptionsKey
 import local.vkprototype.data.readLatestRelease
 import local.vkprototype.data.settingsStore
 import local.vkprototype.data.themeKey
 import local.vkprototype.playback.PlaybackProbeService
+import local.vkprototype.vkweb.MixSelection
+import local.vkprototype.vkweb.MixSettings
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
+import local.vkprototype.vkweb.label
+import local.vkprototype.vkweb.mixOptions
+import local.vkprototype.vkweb.selection
 import org.json.JSONException
 import java.io.File
 import java.io.IOException
 
 private enum class Section(val title: String, val icon: ImageVector, val source: MusicSource?) {
+    MIX("Главная", AppIcons.Home, MusicSource.MIX),
     COLLECTION("Моя музыка", AppIcons.MusicNote, MusicSource.COLLECTION),
     CHART("Чарт", AppIcons.BarChart, MusicSource.CHART),
     DOWNLOADS("Загрузки", AppIcons.Download, null),
@@ -115,9 +123,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val loginRequired = session?.loginRequired == true
     val signingOut = session?.signingOut == true
     val savedStates = rememberSaveableStateHolder()
-    var source by rememberSaveable { mutableStateOf(MusicSource.COLLECTION) }
+    var source by rememberSaveable { mutableStateOf(MusicSource.MIX) }
     var favoritesSelected by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var mixSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    var mixSettings by remember { mutableStateOf<MixSettings?>(null) }
+    var mixSettingsFailed by remember { mutableStateOf(false) }
+    var mixSettingsAttempt by remember { mutableIntStateOf(0) }
     val showLogin = loginInProgress && session?.loginPageVisible == true && !settingsOpen && !favoritesSelected
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var equalizerOpen by rememberSaveable { mutableStateOf(false) }
@@ -286,6 +298,36 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         else owner?.saveTrack(from, row)
     }
 
+    fun applyMix(selection: MixSelection) {
+        val settings = mixSettings ?: return
+        val options = mixOptions(selection, System.currentTimeMillis())
+        mixSettingsOpen = false
+        notice = null
+        scope.launch {
+            try {
+                context.settingsStore.edit {
+                    it[mixOptionsKey] = options
+                    it[mixLabelKey] = settings.label(selection)
+                }
+            } catch (_: IOException) {
+                notice = "Не удалось сохранить настройку"
+            }
+        }
+        owner?.playMix(options)
+    }
+
+    LaunchedEffect(mixSettingsOpen, mixSettingsAttempt, session) {
+        if (!mixSettingsOpen || session == null) return@LaunchedEffect
+        mixSettingsFailed = false
+        try {
+            mixSettings = session.loadMixSettings()
+        } catch (_: IOException) {
+            mixSettingsFailed = true
+        } catch (_: JSONException) {
+            mixSettingsFailed = true
+        }
+    }
+
     LaunchedEffect(session, loginInProgress, loginRequired) {
         if (!favoritesSelected && session?.status == null) select(source)
     }
@@ -334,19 +376,26 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
     val currentSaved = localTrack ?: currentRow?.let { row -> favorites.firstOrNull { it.key == row.key } }
     val listSource = playingOnline?.source
+    val mixCurrent = listSource == MusicSource.MIX
+    // The main screen shows the playing mix track itself, so the mini player steps aside there.
+    val mixHero = section == Section.MIX && !settingsOpen && mixCurrent
+    val mixPreparing = owner?.mixStarting == true || mixCurrent && player == null && owner?.preparing == true
     val inCollection = currentRow?.let {
         session?.collectionMembership(it) ?: (listSource == MusicSource.COLLECTION || it.saved == true)
     } == true
     val playerActions = listOf(
         when {
             currentRow == null || listSource == null ->
-                PlayerAction(AppIcons.LibraryAdd, "В мою музыку", enabled = false) {}
+                PlayerAction(AppIcons.Add, "В мою музыку", enabled = false) {}
             inCollection && listSource == MusicSource.COLLECTION ->
-                PlayerAction(AppIcons.LibraryAddCheck, "В моей музыке", active = true, enabled = !actionPending) {
+                PlayerAction(AppIcons.Check, "В моей музыке", active = true, enabled = !actionPending) {
                     pendingRemoval = currentRow
                 }
-            inCollection -> PlayerAction(AppIcons.LibraryAddCheck, "В моей музыке", active = true, enabled = false) {}
-            else -> PlayerAction(AppIcons.LibraryAdd, "В мою музыку", enabled = !actionPending && listSource != MusicSource.COLLECTION, busy = actionPending) {
+            // The check takes a track from another list out of My Music at once, so a stray tap is undone with the plus.
+            inCollection -> PlayerAction(AppIcons.Check, "В моей музыке", active = true, enabled = !actionPending, busy = actionPending) {
+                changeCollection(MusicSource.COLLECTION, "", session?.collectionRow(currentRow) ?: currentRow)
+            }
+            else -> PlayerAction(AppIcons.Add, "В мою музыку", enabled = !actionPending && listSource != MusicSource.COLLECTION, busy = actionPending) {
                 changeCollection(listSource, playingOnline?.query.orEmpty(), currentRow)
             }
         },
@@ -513,7 +562,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                             val list = Section.valueOf(target).source ?: MusicSource.COLLECTION
                                             val listSnapshot = session?.listSnapshot(list, query)
                                             when {
-                                                session == null -> SkeletonList()
+                                                session == null -> if (list != MusicSource.MIX) SkeletonList()
                                                 signingOut -> StateMessage(null, "Выходим из аккаунта VK", progress = true)
                                                 loginInProgress -> StateMessage(null, "Открываем вход VK", progress = true) {
                                                     TextButton(onClick = session::cancelLogin) { Text("Отмена") }
@@ -534,6 +583,28 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 }
                                                 !session.bridgeAvailable -> StateMessage(AppIcons.CloudOff, "Обновите Android System WebView",
                                                     "Без новой версии WebView список музыки недоступен")
+                                                list == MusicSource.MIX -> MixScreen(
+                                                    label = preferences[mixLabelKey].orEmpty(),
+                                                    playing = mixCurrent && player?.playing == true,
+                                                    preparing = mixPreparing,
+                                                    animate = !showPlayer,
+                                                    track = currentRow.takeIf { mixCurrent },
+                                                    audio = nativePlayer?.track?.audio?.takeIf { mixCurrent },
+                                                    localCover = nativePlayer?.track?.cover,
+                                                    position = { nativePlayer?.position() ?: 0 },
+                                                    collection = playerActions.first(),
+                                                    onPlay = {
+                                                        notice = null
+                                                        when {
+                                                            mixCurrent && player != null -> command(
+                                                                if (player.playing) VkPlayerCommand.PAUSE else VkPlayerCommand.PLAY)
+                                                            !mixPreparing -> owner?.playMix(preferences[mixOptionsKey].orEmpty())
+                                                        }
+                                                    },
+                                                    onOpenPlayer = { fullPlayer(true) },
+                                                    onNext = { command(VkPlayerCommand.NEXT) },
+                                                    onSettings = { mixSettingsOpen = true },
+                                                )
                                                 list == MusicSource.SEARCH && query.isBlank() -> StateMessage(AppIcons.Search,
                                                     "Найдите музыку", "Введите название трека или исполнителя")
                                                 listSnapshot != null && listSnapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(target) {
@@ -564,13 +635,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                             )
                                                             (session.collectionMembership(row) ?: row.saved) == true -> DropdownMenuItem(
                                                                 text = { Text("В моей музыке") },
-                                                                leadingIcon = { Icon(AppIcons.LibraryAddCheck, null) },
+                                                                leadingIcon = { Icon(AppIcons.Check, null) },
                                                                 enabled = false,
                                                                 onClick = {},
                                                             )
                                                             else -> DropdownMenuItem(
                                                                 text = { Text("Добавить в мою музыку") },
-                                                                leadingIcon = { Icon(AppIcons.LibraryAdd, null) },
+                                                                leadingIcon = { Icon(AppIcons.Add, null) },
                                                                 enabled = !actionPending,
                                                                 onClick = {
                                                                     close()
@@ -627,7 +698,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                     }
                                 }
                             }
-                            AnimatedVisibility(player != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                            AnimatedVisibility(player != null && !mixHero, enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()) {
                                 shownPlayer?.let { mini ->
                                     MiniPlayer(
                                         mini, nativePlayer?.track?.cover,
@@ -682,7 +754,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     exit = slideOutVertically(tween(250)) { it } + fadeOut(tween(250)),
                 ) {
                     FullPlayer(
-                        shownPlayer, nativePlayer?.track?.cover, playerActions,
+                        // The mix ignores shuffling, so its switch is shown as unavailable.
+                        shownPlayer?.let { if (mixCurrent) it.copy(shuffle = null) else it }, nativePlayer?.track?.cover, playerActions,
                         onClose = { fullPlayer(false) },
                         onCommand = { action, percent -> command(action, percent) },
                         onToggleMode = { toggleMode(it) },
@@ -692,7 +765,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 NoticeBanner(
                     message?.takeIf { it !in dismissed },
                     Modifier.align(Alignment.BottomCenter).safeDrawingPadding()
-                        .padding(bottom = if (showPlayer) 24.dp else if (player != null) 152.dp else 92.dp),
+                        .padding(bottom = if (showPlayer) 24.dp else if (player != null && !mixHero) 152.dp else 92.dp),
                 )
             }
 
@@ -743,6 +816,14 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
             }
             if (equalizerOpen && owner != null) {
                 EqualizerSheet(owner.equalizer, owner::updateEqualizer) { equalizerOpen = false }
+            }
+            if (mixSettingsOpen) {
+                MixSettingsSheet(
+                    mixSettings, mixSettingsFailed, mixSettings?.selection(preferences[mixOptionsKey]).orEmpty(),
+                    onRetry = { mixSettingsAttempt++ },
+                    onApply = { applyMix(it) },
+                    onDismiss = { mixSettingsOpen = false },
+                )
             }
             // A modal wait: the search request cannot be interrupted, but it can be abandoned.
             if (searching) {

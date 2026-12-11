@@ -2,7 +2,7 @@ package local.vkprototype.vkweb
 
 import org.json.JSONObject
 
-internal enum class MusicSource { COLLECTION, CHART, SEARCH }
+internal enum class MusicSource { MIX, COLLECTION, CHART, SEARCH }
 
 internal data class MusicRow(
     val key: String,

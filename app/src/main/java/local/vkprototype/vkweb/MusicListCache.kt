@@ -4,8 +4,12 @@ import androidx.compose.runtime.mutableStateMapOf
 
 internal data class MusicListKey(val source: MusicSource, val query: String = "") {
     companion object {
-        fun of(source: MusicSource, query: String = "") =
-            MusicListKey(source, if (source == MusicSource.SEARCH) query.trim().take(160) else "")
+        fun of(source: MusicSource, query: String = "") = MusicListKey(source, when (source) {
+            MusicSource.SEARCH -> query.trim().take(160)
+            // The mix settings go with every batch of the mix.
+            MusicSource.MIX -> query
+            else -> ""
+        })
     }
 }
 
@@ -28,6 +32,10 @@ internal class MusicListCache {
         first.key == second.key || first.trackId != null && first.trackId == second.trackId
 
     fun snapshot(key: MusicListKey): MusicSnapshot? = entries[key]?.snapshot
+
+    /** The row holding the same recording in the loaded part of My Music; VK can keep a saved copy under its own id. */
+    fun collectionRow(row: MusicRow): MusicRow? =
+        snapshot(MusicListKey.of(MusicSource.COLLECTION))?.rows?.firstOrNull { sameRecording(it, row) }
 
     fun canRequest(key: MusicListKey, now: Long): Boolean =
         now >= (entries[key]?.expiresAt ?: 0) && canRetry(key, now)

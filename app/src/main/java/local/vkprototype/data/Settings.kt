@@ -10,3 +10,6 @@ internal val Context.settingsStore by preferencesDataStore("settings")
 internal val themeKey = stringPreferencesKey("theme")
 internal val autoDownloadKey = booleanPreferencesKey("auto_download")
 internal val equalizerKey = stringPreferencesKey("equalizer")
+// The applied VK Mix settings as VK takes them, and their names for the main screen.
+internal val mixOptionsKey = stringPreferencesKey("mix_options")
+internal val mixLabelKey = stringPreferencesKey("mix_label")

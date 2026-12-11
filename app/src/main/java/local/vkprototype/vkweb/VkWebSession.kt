@@ -81,6 +81,7 @@ internal class VkWebSession(
     private var listClient = VkMusicListClient()
     private var listJob: Job? = null
     private var collectionNextOffset by mutableStateOf<Int?>(null)
+    private var mixSettings: MixSettings? = null
     private var requestedList: MusicListKey? = null
     private var pendingList: MusicListKey? = null
     private var listLoad by mutableStateOf<ListLoad?>(null)
@@ -269,12 +270,15 @@ internal class VkWebSession(
 
     fun collectionMembership(row: MusicRow): Boolean? = listCache.membership(row)
 
+    fun collectionRow(row: MusicRow): MusicRow? = listCache.collectionRow(row)
+
     fun isLoadingList(source: MusicSource, query: String): Boolean =
         MusicListKey.of(source, query).let { listLoad?.key == it || pendingList == it }
 
     fun selectList(source: MusicSource, query: String, refresh: Boolean = false) {
         val key = MusicListKey.of(source, query)
-        requestedList = key.takeUnless { it.source == MusicSource.SEARCH && it.query.isBlank() }
+        // The mix shows no list: its tracks load only when it is played.
+        requestedList = key.takeUnless { it.source == MusicSource.MIX || it.source == MusicSource.SEARCH && it.query.isBlank() }
         pendingList = null
         // Returning to the search tab shows the results it still has; only a new search or a retry asks VK again.
         val kept = !refresh && key.source == MusicSource.SEARCH && listCache.snapshot(key) != null
@@ -344,6 +348,7 @@ internal class VkWebSession(
         pendingList = null
         listCache.clear()
         collectionNextOffset = null
+        mixSettings = null
         requestedList?.let { startListLoad(it) }
     }
 
@@ -354,9 +359,11 @@ internal class VkWebSession(
         requestedList = null
         pendingList = null
         collectionNextOffset = null
+        mixSettings = null
     }
 
     private fun listUrl(key: MusicListKey): String = when (key.source) {
+        MusicSource.MIX -> "https://m.vk.ru/audio"
         MusicSource.COLLECTION -> collectionUrl
         MusicSource.CHART -> "https://m.vk.ru$CHART_PATH"
         MusicSource.SEARCH -> Uri.parse("https://m.vk.ru/audio").buildUpon()
@@ -382,6 +389,11 @@ internal class VkWebSession(
     }
 
     fun changeCollection(source: MusicSource, query: String, row: MusicRow, onResult: (Boolean) -> Unit) {
+        // VK has no page listing mix tracks, so a mix track is added from the search results for it.
+        if (source == MusicSource.MIX) {
+            val search = MusicListKey.of(MusicSource.SEARCH, "${row.artist} ${row.title}")
+            return changeCollection(search.source, search.query, row, onResult)
+        }
         val view = browser ?: return onResult(false)
         if (trackActionPending || trackPage != null || signingOut) return onResult(false)
         val key = MusicListKey.of(source, query)
@@ -527,17 +539,28 @@ internal class VkWebSession(
         downloadVkCover(row, cover, view.settings.userAgentString)
     }
 
-    suspend fun loadCollectionPage(offset: Int): VkListPage {
+    suspend fun loadQueuePage(key: MusicListKey, offset: Int): VkListPage {
         val view = browser ?: throw IOException("VK session is closed")
         if (loginInProgress || loginRequired || signingOut) throw IOException("VK session is unavailable")
         val client = listClient
         val cookie = CookieManager.getInstance().getCookie(VkMusicListClient.tokenUrl)
         val userAgent = view.settings.userAgentString
-        val page = withContext(Dispatchers.IO) {
-            client.load(MusicListKey.of(MusicSource.COLLECTION), offset, cookie, userAgent)
-        }
+        val page = withContext(Dispatchers.IO) { client.load(key, offset, cookie, userAgent) }
         if (client !== listClient || signingOut) throw IOException("VK session changed")
         return page
+    }
+
+    /** The mix settings rarely change, so VK is asked once per session. */
+    suspend fun loadMixSettings(): MixSettings {
+        mixSettings?.let { return it }
+        val view = browser ?: throw IOException("VK session is closed")
+        if (loginInProgress || loginRequired || signingOut) throw IOException("VK session is unavailable")
+        val client = listClient
+        val cookie = CookieManager.getInstance().getCookie(VkMusicListClient.tokenUrl)
+        val userAgent = view.settings.userAgentString
+        val settings = withContext(Dispatchers.IO) { client.mixSettings(cookie, userAgent) }
+        if (client !== listClient || signingOut) throw IOException("VK session changed")
+        return settings.also { mixSettings = it }
     }
 
     fun hasMore(source: MusicSource): Boolean =

@@ -10,6 +10,8 @@ import java.util.Locale
 
 internal class VkListLoginRequired : IOException()
 
+internal class VkApiError(val code: Int) : IOException("VK rejected the music request ($code)")
+
 internal data class VkListPage(val rows: List<MusicRow>, val nextOffset: Int? = null)
 
 internal class VkMusicListClient {
@@ -20,6 +22,16 @@ internal class VkMusicListClient {
             fun api(method: String, vararg params: Pair<String, String>): JSONObject =
                 call(method, params.toMap(), token, userAgent)
             when (key.source) {
+                MusicSource.MIX -> {
+                    val params = mutableMapOf("mix_id" to "common", "count" to mixBatch.toString(),
+                        // 0 starts the stream anew, 1 continues the one VK is already serving.
+                        "append" to if (offset > 0) "1" else "0", "access_token" to token)
+                    if (key.query.isNotEmpty()) params["options"] = key.query
+                    val response = post("$apiOrigin/method/audio.getStreamMixAudios?$apiQuery", params, userAgent)
+                    checkApiError(response)
+                    val rows = parseVkAudioRows(response.getJSONArray("response"), offset)
+                    VkListPage(rows, (offset + rows.size).takeIf { rows.isNotEmpty() })
+                }
                 MusicSource.COLLECTION -> {
                     val response = api("audio.get", "count" to "50", "offset" to offset.toString())
                     val items = response.getJSONArray("items")
@@ -47,6 +59,13 @@ internal class VkMusicListClient {
                 }
             }
         }
+    }
+
+    fun mixSettings(cookie: String?, userAgent: String): MixSettings = withToken(cookie, userAgent) { token ->
+        val response = post("$apiOrigin/method/audio.getStreamMixSettings?$apiQuery",
+            mapOf("mix_id" to "common", "access_token" to token), userAgent)
+        checkApiError(response)
+        parseMixSettings(response.opt("response"))
     }
 
     fun audio(row: MusicRow, cookie: String?, userAgent: String): JSONObject {
@@ -97,8 +116,9 @@ internal class VkMusicListClient {
 
     private fun checkApiError(result: JSONObject) {
         val error = result.optJSONObject("error") ?: return
-        if (error.optInt("error_code") == 5) throw VkListTokenExpired()
-        throw IOException("VK rejected the music request")
+        val code = error.optInt("error_code")
+        if (code == 5) throw VkListTokenExpired()
+        throw VkApiError(code)
     }
 
     private fun post(url: String, params: Map<String, String>, userAgent: String, cookie: String? = null): JSONObject {
@@ -142,6 +162,8 @@ internal class VkMusicListClient {
         private const val clientId = "7879029"
         private const val apiVersion = "5.291"
         private const val apiQuery = "v=$apiVersion&client_id=$clientId&vk_platform=mvk"
+        // One request covers about an hour of the mix, so the stream rarely asks VK for more.
+        private const val mixBatch = 20
         private val trackKey = Regex("-?\\d+_\\d+")
         private val accessKey = Regex("[a-zA-Z0-9]{1,100}")
         private val audioKey = Regex("-?\\d+_\\d+(?:_[a-zA-Z0-9]+)?")
