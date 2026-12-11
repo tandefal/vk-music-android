@@ -272,11 +272,13 @@ internal class VkWebSession(
     fun isLoadingList(source: MusicSource, query: String): Boolean =
         MusicListKey.of(source, query).let { listLoad?.key == it || pendingList == it }
 
-    fun selectList(source: MusicSource, query: String) {
+    fun selectList(source: MusicSource, query: String, refresh: Boolean = false) {
         val key = MusicListKey.of(source, query)
         requestedList = key.takeUnless { it.source == MusicSource.SEARCH && it.query.isBlank() }
         pendingList = null
-        if (requestedList != key || !listCache.canRequest(key, SystemClock.elapsedRealtime())) return
+        // Returning to the search tab shows the results it still has; only a new search or a retry asks VK again.
+        val kept = !refresh && key.source == MusicSource.SEARCH && listCache.snapshot(key) != null
+        if (requestedList != key || kept || !listCache.canRequest(key, SystemClock.elapsedRealtime())) return
         if (listLoad == null) startListLoad(key)
         else if (listLoad?.key != key) pendingList = key
     }
@@ -329,6 +331,22 @@ internal class VkWebSession(
         listJob = null
     }
 
+    fun cancelSearch() {
+        if (requestedList?.source != MusicSource.SEARCH) return
+        requestedList = null
+        pendingList = null
+        // The blocking request still finishes on its IO thread, but its result is dropped.
+        if (listLoad?.key?.source == MusicSource.SEARCH) cancelListLoad()
+    }
+
+    fun clearListCache() {
+        cancelListLoad()
+        pendingList = null
+        listCache.clear()
+        collectionNextOffset = null
+        requestedList?.let { startListLoad(it) }
+    }
+
     private fun resetLists() {
         cancelListLoad()
         listClient = VkMusicListClient()
@@ -370,17 +388,16 @@ internal class VkWebSession(
         trackActionPending = true
         fun finish(success: Boolean) {
             trackActionPending = false
-            if (success) {
-                listCache.changed(key, row)
-                val collection = MusicListKey.of(MusicSource.COLLECTION)
-                val interrupted = listLoad?.key
-                if (interrupted != null && interrupted != collection && interrupted == requestedList) {
-                    pendingList = interrupted
-                }
-                cancelListLoad()
-                collectionNextOffset = null
-                startListLoad(collection)
+            if (success) listCache.changed(key, row, SystemClock.elapsedRealtime())
+            // VK can apply a change it did not confirm in time, so My Music reloads after every attempt.
+            val collection = MusicListKey.of(MusicSource.COLLECTION)
+            val interrupted = listLoad?.key
+            if (interrupted != null && interrupted != collection && interrupted == requestedList) {
+                pendingList = interrupted
             }
+            cancelListLoad()
+            collectionNextOffset = null
+            startListLoad(collection)
             refreshMusic()
             onResult(success)
         }
@@ -503,6 +520,11 @@ internal class VkWebSession(
         val track = withContext(Dispatchers.IO) { client.audio(row, cookie, userAgent) }
         if (client !== listClient || signingOut) throw IOException("VK session changed")
         return downloadVkTrack(track, row, audio, cover, userAgent)
+    }
+
+    suspend fun downloadCover(row: MusicRow, cover: File) {
+        val view = browser ?: throw IOException("VK session is closed")
+        downloadVkCover(row, cover, view.settings.userAgentString)
     }
 
     suspend fun loadCollectionPage(offset: Int): VkListPage {

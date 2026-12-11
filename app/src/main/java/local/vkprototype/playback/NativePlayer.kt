@@ -5,21 +5,25 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.audiofx.Equalizer
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal class NativePlayer(
     private val context: Context,
     private val move: (delta: Int, wrap: Boolean, shuffle: Boolean) -> Boolean,
+    private val equalizerSettings: () -> EqualizerSettings,
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
@@ -30,6 +34,7 @@ internal class NativePlayer(
             if (change < 0 && engine?.isPlaying == true) pause()
         }.build()
     private var engine: MediaPlayer? = null
+    private var equalizer: Equalizer? = null
     private var ready = false
     private var temporary = false
     private var wantPlayback = false
@@ -67,6 +72,7 @@ internal class NativePlayer(
         refresh()
         val player = MediaPlayer()
         engine = player
+        refreshEqualizer()
         try {
             player.setAudioAttributes(attributes)
             player.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
@@ -131,9 +137,25 @@ internal class NativePlayer(
         error = null
     }
 
+    fun refreshEqualizer() {
+        val player = engine ?: return
+        val settings = equalizerSettings()
+        if (!settings.enabled && equalizer == null) return
+        try {
+            val effect = equalizer ?: Equalizer(0, player.audioSessionId).also { equalizer = it }
+            effect.applySettings(settings)
+        } catch (_: RuntimeException) {
+            // Some devices have no equalizer effect or let another app hold it; playback continues without it.
+            equalizer?.release()
+            equalizer = null
+        }
+    }
+
     private fun releaseEngine() {
         handler.removeCallbacks(update)
         ready = false
+        equalizer?.release()
+        equalizer = null
         engine?.release()
         engine = null
         if (temporary) track?.audio?.delete()
@@ -182,4 +204,15 @@ internal class NativePlayer(
     }
 
     private fun time(ms: Int): String = String.format(Locale.ROOT, "%d:%02d", ms / 60_000, ms / 1_000 % 60)
+}
+
+/** Device equalizers have their own band count and centres, so each band takes the interpolated gain. */
+private fun Equalizer.applySettings(settings: EqualizerSettings) {
+    val range = bandLevelRange
+    for (band in 0 until numberOfBands.toInt()) {
+        val hz = getCenterFreq(band.toShort()) / 1000f
+        val level = (settings.gainAt(hz) * 100).roundToInt().coerceIn(range[0].toInt(), range[1].toInt())
+        setBandLevel(band.toShort(), level.toShort())
+    }
+    setEnabled(settings.enabled)
 }

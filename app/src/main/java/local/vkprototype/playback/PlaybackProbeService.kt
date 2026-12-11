@@ -22,6 +22,7 @@ import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,10 +31,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import local.vkprototype.R
+import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineLibrary
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.autoDownloadKey
+import local.vkprototype.data.equalizerKey
 import local.vkprototype.data.loadTrackArtwork
 import local.vkprototype.data.settingsStore
 import local.vkprototype.ui.MainActivity
@@ -57,7 +61,10 @@ internal class PlaybackProbeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val library by lazy { OfflineLibrary(this) }
-    val player by lazy { NativePlayer(this, ::move) }
+    val player by lazy { NativePlayer(this, ::move) { equalizer } }
+    var equalizer by mutableStateOf(EqualizerSettings())
+        private set
+    private var equalizerLoaded = false
     var online by mutableStateOf<OnlineTrack?>(null)
         private set
     val currentDownload: OfflineTrack? get() = player.track.takeIf { online == null }
@@ -97,7 +104,7 @@ internal class PlaybackProbeService : Service() {
             val canSkip = if (online != null) onlineQueue.size > 1 || queueOffset != null else favorites.size > 1
             val controls = VkPlayerControls(playing?.canSeek == true && !playing.playing,
                 playing?.playing == true, canSkip, canSkip)
-            updateControls(owner, state, controls, currentDownload?.cover)
+            updateControls(owner, state, controls, player.track?.cover)
             if (mediaSession === owner) handler.postDelayed(this, 800)
         }
     }
@@ -115,6 +122,11 @@ internal class PlaybackProbeService : Service() {
             try {
                 settingsStore.data.collect { preferences ->
                     autoDownload = preferences[autoDownloadKey] == true
+                    // Later writes come from this service, so only the stored value at start-up is read back.
+                    if (!equalizerLoaded) {
+                        equalizerLoaded = true
+                        applyEqualizer(EqualizerSettings.decode(preferences[equalizerKey]))
+                    }
                 }
             } catch (_: IOException) {
                 autoDownload = false
@@ -122,8 +134,25 @@ internal class PlaybackProbeService : Service() {
         }
     }
 
+    fun updateEqualizer(settings: EqualizerSettings, persist: Boolean) {
+        equalizerLoaded = true
+        applyEqualizer(settings)
+        if (persist) work.launch {
+            try {
+                settingsStore.edit { it[equalizerKey] = settings.encode() }
+            } catch (_: IOException) {
+                offlineNotice = "Не удалось сохранить настройки эквалайзера"
+            }
+        }
+    }
+
+    private fun applyEqualizer(settings: EqualizerSettings) {
+        equalizer = settings
+        player.refreshEqualizer()
+    }
+
     private fun autoSave() {
-        val track = online?.takeIf { it.source != MusicSource.SEARCH } ?: return
+        val track = online?.takeIf { it.source == MusicSource.COLLECTION } ?: return
         if (saving != null || track.row.key == autoSaved) return
         autoSaved = track.row.key
         saveTrack(track.source, track.row, quiet = true)
@@ -134,9 +163,19 @@ internal class PlaybackProbeService : Service() {
         if (source == MusicSource.SEARCH || saving != null || favorites.any { it.key == row.key }) return
         saving = row.key
         if (!quiet) offlineNotice = null
+        // The playing track is already downloaded, so «Загрузки» get a copy of it and VK serves the audio once.
+        val played = player.track?.audio?.takeIf { player.track?.key == row.key && it.isFile }
+        val length = player.state?.durationMs
         work.launch {
             try {
-                val saved = library.save(row) { audio, cover -> web.downloadTrack(row, audio, cover) }
+                val saved = library.save(row) { audio, cover ->
+                    if (played == null || length == null) web.downloadTrack(row, audio, cover)
+                    else {
+                        withContext(Dispatchers.IO) { played.copyTo(audio, overwrite = true) }
+                        web.downloadCover(row, cover)
+                        length
+                    }
+                }
                 favorites = listOf(saved) + favorites
                 if (!quiet) offlineNotice = "\u0422\u0440\u0435\u043a \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u0432 \u00ab\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0438\u00bb"
             } catch (error: CancellationException) {
@@ -174,7 +213,12 @@ internal class PlaybackProbeService : Service() {
         playWhenReady = true
         offlineNotice = null
         startMediaControls()
-        playbackJob = work.launch {
+        val saved = favorites.firstOrNull { it.key == track.row.key }
+        // A track already in «Загрузки» plays from its file instead of being downloaded from VK again.
+        if (saved != null) {
+            player.play(saved, coverUrl = track.row.cover)
+            onResult(true)
+        } else playbackJob = work.launch {
             var pending: File? = null
             try {
                 if (!playbackCache.isDirectory && !playbackCache.mkdirs()) throw IOException("Playback cache is unavailable")
@@ -275,19 +319,23 @@ internal class PlaybackProbeService : Service() {
         session?.refreshMusic()
     }
 
-    fun removeOffline(track: OfflineTrack) {
-        if (track !in favorites) return
-        if (currentDownload == track) stopProbe()
+    fun removeOffline(tracks: List<OfflineTrack>) {
+        val removing = tracks.filter { it in favorites }
+        if (removing.isEmpty()) return
+        if (currentDownload in removing) stopProbe()
+        val single = removing.size == 1
         offlineNotice = null
         work.launch {
             try {
-                library.remove(track)
-                favorites = favorites - track
-                offlineNotice = "\u0422\u0440\u0435\u043a \u0443\u0434\u0430\u043b\u0451\u043d \u0441 \u0442\u0435\u043b\u0435\u0444\u043e\u043d\u0430"
+                for (track in removing) {
+                    library.remove(track)
+                    favorites = favorites - track
+                }
+                offlineNotice = if (single) "Трек удалён с телефона" else "Загрузки удалены"
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                offlineNotice = "Не удалось удалить сохранённый трек"
+                offlineNotice = if (single) "Не удалось удалить сохранённый трек" else "Не удалось удалить все загрузки"
             }
         }
     }

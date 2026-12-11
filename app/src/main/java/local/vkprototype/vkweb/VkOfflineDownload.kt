@@ -25,15 +25,18 @@ internal suspend fun downloadVkTrack(track: JSONObject, row: MusicRow, audio: Fi
         readManifest(manifest, track.getLong("duration"), userAgent)
     }
     downloadFile(source, audio, "audio/mp4", 100_000_000, userAgent)
-    val picture = row.cover?.let { offlineUrl(it, setOf("vkuserphoto.ru", "userapi.com")) }
-    if (picture != null && cover != null) {
-        try {
-            downloadFile(picture, cover, "image/", 2_000_000, userAgent)
-        } catch (_: IOException) {
-            cover.delete()
-        }
-    }
+    if (cover != null) downloadVkCover(row, cover, userAgent)
     return duration
+}
+
+/** A track is kept without its cover when the picture cannot be downloaded. */
+internal suspend fun downloadVkCover(row: MusicRow, cover: File, userAgent: String) {
+    val picture = row.cover?.let { offlineUrl(it, setOf("vkuserphoto.ru", "userapi.com")) } ?: return
+    try {
+        downloadFile(picture, cover, "image/", 2_000_000, userAgent)
+    } catch (_: IOException) {
+        cover.delete()
+    }
 }
 
 private suspend fun readManifest(uri: URI, expectedSeconds: Long, userAgent: String): Pair<URI, Long> {

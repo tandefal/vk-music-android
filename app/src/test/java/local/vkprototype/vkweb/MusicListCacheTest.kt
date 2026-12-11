@@ -62,14 +62,14 @@ class MusicListCacheTest {
         cache.put(searchKey, MusicSnapshot(MusicSource.SEARCH, "track", listOf(alias), null),
             now = 1_000, refreshed = true)
 
-        cache.changed(collectionKey, chartRow)
+        cache.changed(collectionKey, chartRow, now = 1_000)
 
         assertEquals(false, cache.snapshot(key)?.rows?.single()?.saved)
         assertEquals(false, cache.snapshot(searchKey)?.rows?.single()?.saved)
         assertTrue(cache.canRequest(collectionKey, 1_001))
         assertEquals(false, cache.membership(alias))
 
-        cache.changed(key, chartRow)
+        cache.changed(key, chartRow, now = 1_000)
 
         assertEquals(true, cache.snapshot(key)?.rows?.single()?.saved)
         assertEquals(true, cache.snapshot(searchKey)?.rows?.single()?.saved)
@@ -80,9 +80,33 @@ class MusicListCacheTest {
             now = 62_000, refreshed = true)
         assertNull(cache.snapshot(key))
         assertNull(cache.snapshot(searchKey))
-        cache.changed(collectionKey, chartRow)
+        cache.changed(collectionKey, chartRow, now = 62_000)
 
         assertEquals(false, cache.membership(alias))
+    }
+
+    @Test fun collectionKeepsOwnChangesOverStaleReloadForAMinute() {
+        val collectionKey = MusicListKey.of(MusicSource.COLLECTION)
+        val removed = row.copy(key = "removed")
+        val kept = row.copy(key = "kept")
+        val added = row.copy(key = "chart-7", trackId = 7L)
+        fun reload(now: Long, rows: List<MusicRow>) = cache.put(collectionKey,
+            MusicSnapshot(MusicSource.COLLECTION, "", rows, null), now, refreshed = true)
+        fun keys() = cache.snapshot(collectionKey)?.rows?.map { it.key }
+        reload(1_000, listOf(removed, kept))
+
+        cache.changed(key, added, now = 2_000)
+        cache.changed(collectionKey, removed, now = 2_000)
+        assertEquals(listOf("chart-7", "kept"), keys())
+
+        reload(3_000, listOf(removed, kept))
+        assertEquals(listOf("chart-7", "kept"), keys())
+
+        reload(4_000, listOf(row.copy(key = "copy-7", trackId = 7L), kept))
+        assertEquals(listOf("copy-7", "kept"), keys())
+
+        reload(62_000, listOf(removed, kept))
+        assertEquals(listOf("removed", "kept"), keys())
     }
 
     @Test fun collectionRefreshKeepsVisibleSearchAndLeavesItImmediatelyRequestable() {

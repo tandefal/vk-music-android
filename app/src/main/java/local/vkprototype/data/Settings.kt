@@ -9,3 +9,4 @@ import androidx.datastore.preferences.preferencesDataStore
 internal val Context.settingsStore by preferencesDataStore("settings")
 internal val themeKey = stringPreferencesKey("theme")
 internal val autoDownloadKey = booleanPreferencesKey("auto_download")
+internal val equalizerKey = stringPreferencesKey("equalizer")

@@ -44,8 +44,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.datastore.preferences.core.Preferences
@@ -61,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import local.vkprototype.BuildConfig
 import local.vkprototype.data.AvailableRelease
+import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.autoDownloadKey
 import local.vkprototype.data.downloadReleaseApk
@@ -115,6 +120,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val showLogin = loginInProgress && session?.loginPageVisible == true && !settingsOpen && !favoritesSelected
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var equalizerOpen by rememberSaveable { mutableStateOf(false) }
+    var clearDownloadsOpen by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -222,7 +229,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
     }
 
-    fun select(next: MusicSource) {
+    fun select(next: MusicSource, refresh: Boolean = false) {
         // Navigating now would drop the collection change VK is still confirming.
         if (session?.trackActionPending == true) return
         favoritesSelected = false
@@ -230,14 +237,20 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         notice = null
         // Without a VK session the tab still opens and shows the sign-in state; the effect below loads it after sign-in.
         if (loginInProgress || loginRequired || signingOut) return
-        session?.selectList(next, query)
+        session?.selectList(next, query, refresh)
     }
 
     fun search() {
         if (session?.trackActionPending == true) return
         query = draft.trim()
         focus.clearFocus()
-        if (query.isNotBlank()) select(MusicSource.SEARCH)
+        if (query.isNotBlank()) select(MusicSource.SEARCH, refresh = true)
+    }
+
+    fun cancelSearch() {
+        session?.cancelSearch()
+        // The typed text stays in the field, so the search can be edited and started again.
+        query = ""
     }
 
     fun openLogin() {
@@ -309,8 +322,12 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val downloads = downloadsSummary(context, favorites.size, downloadsSize)
     val savedKeys = remember(favorites) { favorites.mapTo(mutableSetOf()) { it.key } }
     val actionPending = session?.trackActionPending == true
+    val searching = section == Section.SEARCH && !settingsOpen && query.isNotBlank() &&
+        session?.isLoadingList(MusicSource.SEARCH, query) == true
 
     val playingOnline = owner?.online
+    // Every tab marks the same track, whether it came from a VK list or from «Загрузки».
+    val currentKey = playingOnline?.row?.key ?: localTrack?.key
     val currentRow = playingOnline?.let { playing ->
         session?.listSnapshot(playing.source, playing.query)?.rows?.firstOrNull { it.key == playing.row.key }
             ?: playing.row
@@ -344,6 +361,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 }
             else -> PlayerAction(AppIcons.Download, "Скачать", enabled = false) {}
         },
+        PlayerAction(AppIcons.Tune, "Эквалайзер", active = owner?.equalizer?.enabled == true) { equalizerOpen = true },
     )
 
     val message = notice ?: owner?.offlineNotice ?: nativePlayer?.error
@@ -443,6 +461,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                             SettingsScreen(
                                                 theme = theme,
                                                 onTheme = { savePreference(themeKey, it) },
+                                                equalizer = owner?.equalizer ?: EqualizerSettings(),
+                                                onEqualizer = { equalizerOpen = true },
                                                 downloads = downloads,
                                                 onDownloads = {
                                                     settingsOpen = false
@@ -451,6 +471,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 },
                                                 autoDownload = autoDownload,
                                                 onAutoDownload = { savePreference(autoDownloadKey, it) },
+                                                canClearDownloads = favorites.isNotEmpty(),
+                                                onClearDownloads = { clearDownloadsOpen = true },
+                                                canClearCache = session?.available == true && !loginInProgress && !loginRequired && !signingOut,
+                                                onClearCache = {
+                                                    session?.clearListCache()
+                                                    notice = "Кэш сброшен, списки загрузятся заново"
+                                                },
                                                 canSignOut = session?.available == true && !loginInProgress && !loginRequired && !signingOut,
                                                 onSignOut = {
                                                     if (session?.openSignOut() == true) {
@@ -476,7 +503,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 "Скачайте трек из «Моей музыки» или чарта, и он будет играть без интернета")
                                         } else savedStates.SaveableStateProvider(target) {
                                             DownloadsList(
-                                                favorites, downloads, localTrack?.key, player?.playing == true,
+                                                favorites, downloads, currentKey, player?.playing == true,
                                                 onRowClick = { track, current -> if (current) fullPlayer(true) else owner?.playOffline(track) },
                                                 remove = { pendingOfflineRemoval = it },
                                             )
@@ -512,7 +539,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 listSnapshot != null && listSnapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(target) {
                                                     MusicList(
                                                         list, listSnapshot.rows, listSnapshot.query, player,
-                                                        playingOnline?.row?.key, actionPending, savedKeys, owner?.saving,
+                                                        currentKey, actionPending, savedKeys, owner?.saving,
                                                         hasMore = session.hasMore(list),
                                                         loadMore = { session.loadMore(list, listSnapshot.query) },
                                                         onRowClick = { row, current ->
@@ -590,7 +617,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     },
                                                     if (listSnapshot != null) null else "Проверьте подключение и вход в аккаунт",
                                                 ) {
-                                                    OutlinedButton(onClick = { select(list) }) { Text("Повторить") }
+                                                    OutlinedButton(onClick = { select(list, refresh = true) }) { Text("Повторить") }
                                                     if (listSnapshot == null || list == MusicSource.COLLECTION) {
                                                         TextButton(onClick = { openLogin() }) { Text("Войти в VK") }
                                                     }
@@ -603,7 +630,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                             AnimatedVisibility(player != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                                 shownPlayer?.let { mini ->
                                     MiniPlayer(
-                                        mini, localTrack?.cover,
+                                        mini, nativePlayer?.track?.cover,
                                         onOpen = { fullPlayer(true) },
                                         onToggle = { command(if (mini.playing) VkPlayerCommand.PAUSE else VkPlayerCommand.PLAY) },
                                         onNext = { command(VkPlayerCommand.NEXT) },
@@ -655,7 +682,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     exit = slideOutVertically(tween(250)) { it } + fadeOut(tween(250)),
                 ) {
                     FullPlayer(
-                        shownPlayer, localTrack?.cover, playerActions,
+                        shownPlayer, nativePlayer?.track?.cover, playerActions,
                         onClose = { fullPlayer(false) },
                         onCommand = { action, percent -> command(action, percent) },
                         onToggleMode = { toggleMode(it) },
@@ -693,11 +720,42 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     confirmButton = {
                         TextButton(onClick = {
                             pendingOfflineRemoval = null
-                            owner?.removeOffline(track)
+                            owner?.removeOffline(listOf(track))
                         }) { Text("Удалить") }
                     },
                     dismissButton = { TextButton(onClick = { pendingOfflineRemoval = null }) { Text("Отмена") } },
                 )
+            }
+            if (clearDownloadsOpen) {
+                AlertDialog(
+                    onDismissRequest = { clearDownloadsOpen = false },
+                    icon = { Icon(AppIcons.Delete, null) },
+                    title = { Text("Удалить все загрузки?") },
+                    text = { Text("С телефона удалятся все скачанные треки: $downloads. Без интернета они играть не будут") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            clearDownloadsOpen = false
+                            owner?.removeOffline(favorites)
+                        }) { Text("Удалить") }
+                    },
+                    dismissButton = { TextButton(onClick = { clearDownloadsOpen = false }) { Text("Отмена") } },
+                )
+            }
+            if (equalizerOpen && owner != null) {
+                EqualizerSheet(owner.equalizer, owner::updateEqualizer) { equalizerOpen = false }
+            }
+            // A modal wait: the search request cannot be interrupted, but it can be abandoned.
+            if (searching) {
+                Dialog(onDismissRequest = { cancelSearch() }, DialogProperties(dismissOnClickOutside = false)) {
+                    Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Column(Modifier.padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Text("Ищем «$query»", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium,
+                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = { cancelSearch() }, Modifier.padding(top = 8.dp)) { Text("Отмена") }
+                        }
+                    }
+                }
             }
         }
     }

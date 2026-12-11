@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import local.vkprototype.BuildConfig
+import local.vkprototype.data.EqualizerSettings
 
 internal val THEMES = listOf("Системная", "Светлая", "Тёмная")
 
@@ -42,10 +43,16 @@ internal fun downloadsSummary(context: Context, count: Int, bytes: Long?): Strin
 internal fun SettingsScreen(
     theme: String,
     onTheme: (String) -> Unit,
+    equalizer: EqualizerSettings,
+    onEqualizer: () -> Unit,
     downloads: String,
     onDownloads: () -> Unit,
     autoDownload: Boolean,
     onAutoDownload: (Boolean) -> Unit,
+    canClearDownloads: Boolean,
+    onClearDownloads: () -> Unit,
+    canClearCache: Boolean,
+    onClearCache: () -> Unit,
     canSignOut: Boolean,
     onSignOut: () -> Unit,
     updateLabel: String,
@@ -65,16 +72,25 @@ internal fun SettingsScreen(
             }
         }
 
+        SettingsSection("Воспроизведение")
+        SettingRow(AppIcons.Tune, "Эквалайзер", if (equalizer.enabled) equalizer.preset ?: "Своя настройка" else "Выключен",
+            Modifier.clickable(role = Role.Button, onClick = onEqualizer))
+
         SettingsSection("Загрузки")
         SettingRow(AppIcons.Download, "Загруженные треки", downloads, Modifier.clickable(role = Role.Button, onClick = onDownloads))
         SettingRow(
             AppIcons.Downloading,
             "Скачивать при прослушивании",
-            "Треки из «Моей музыки» и чарта сохраняются на телефон, пока играют",
+            "Треки из «Моей музыки» сохраняются на телефон, пока играют",
             Modifier.toggleable(autoDownload, role = Role.Switch, onValueChange = onAutoDownload),
         ) { Switch(autoDownload, null) }
+        SettingRow(AppIcons.Delete, "Удалить все загрузки", null,
+            Modifier.clickable(enabled = canClearDownloads, role = Role.Button, onClick = onClearDownloads),
+            enabled = canClearDownloads)
 
         SettingsSection("Аккаунт")
+        SettingRow(AppIcons.Refresh, "Сбросить кэш списков", "«Моя музыка» и чарт заново загрузятся из VK",
+            Modifier.clickable(enabled = canClearCache, role = Role.Button, onClick = onClearCache), enabled = canClearCache)
         SettingRow(AppIcons.Logout, "Выйти из аккаунта VK", null,
             Modifier.clickable(enabled = canSignOut, role = Role.Button, onClick = onSignOut), enabled = canSignOut)
 

@@ -14,10 +14,13 @@ internal val MusicSnapshot.listKey: MusicListKey?
 
 internal class MusicListCache {
     private data class Entry(val snapshot: MusicSnapshot, val expiresAt: Long)
+    private data class Change(val row: MusicRow, val added: Boolean, val until: Long)
 
     private val entries = mutableStateMapOf<MusicListKey, Entry>()
     private val retryAt = mutableMapOf<MusicListKey, Long>()
     private val membership = mutableStateMapOf<String, Boolean>()
+    // VK can return the old collection right after an add or remove, so the app's own changes stay on top for a minute.
+    private val changes = mutableListOf<Change>()
 
     fun membership(row: MusicRow): Boolean? = row.trackId?.let { membership["track:$it"] } ?: membership[row.key]
 
@@ -44,7 +47,8 @@ internal class MusicListCache {
             refreshed || existing == null -> now + 60_000
             else -> existing.expiresAt
         }
-        val entry = Entry(snapshot.copy(player = null), expiry)
+        val rows = if (key.source == MusicSource.COLLECTION) withChanges(snapshot.rows, now) else snapshot.rows
+        val entry = Entry(snapshot.copy(rows = rows, player = null), expiry)
         if (existing == entry) return
         if (refreshed) {
             entries.entries.filter { it.key != key && it.key != keep && it.value.expiresAt <= now }
@@ -60,17 +64,17 @@ internal class MusicListCache {
         retryAt[key] = now + 5_000
     }
 
-    fun changed(key: MusicListKey, row: MusicRow) {
+    fun changed(key: MusicListKey, row: MusicRow, now: Long) {
         val added = key.source != MusicSource.COLLECTION
+        changes.removeAll { sameRecording(it.row, row) }
+        changes += Change(row.copy(saved = added), added, now + 60_000)
         membership[row.key] = added
         row.trackId?.let { membership["track:$it"] = added }
         val collection = MusicListKey.of(MusicSource.COLLECTION)
         retryAt.remove(collection)
         entries[collection]?.let { entries[collection] = it.copy(expiresAt = 0) }
         for ((entryKey, entry) in entries.toMap()) {
-            val rows = if (entryKey.source == MusicSource.COLLECTION) {
-                if (added) entry.snapshot.rows else entry.snapshot.rows.filterNot { it.key == row.key }
-            } else {
+            val rows = if (entryKey.source == MusicSource.COLLECTION) withChanges(entry.snapshot.rows, now) else {
                 val matchKeyOnly = !row.key.startsWith("result-")
                 entry.snapshot.rows.map {
                     if (sameRecording(it, row) && (matchKeyOnly || entryKey == key && it.title == row.title && it.artist == row.artist)) {
@@ -83,9 +87,18 @@ internal class MusicListCache {
         }
     }
 
+    /** Removed tracks stay hidden and added ones stay on top until VK has had a minute to catch up. */
+    private fun withChanges(rows: List<MusicRow>, now: Long): List<MusicRow> {
+        changes.removeAll { it.until <= now }
+        val kept = rows.filterNot { row -> changes.any { !it.added && sameRecording(it.row, row) } }
+        val added = changes.filter { change -> change.added && kept.none { sameRecording(change.row, it) } }
+        return added.asReversed().map { it.row } + kept
+    }
+
     fun clear() {
         entries.clear()
         retryAt.clear()
         membership.clear()
+        changes.clear()
     }
 }
