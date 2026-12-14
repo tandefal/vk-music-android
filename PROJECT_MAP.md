@@ -21,7 +21,7 @@
 | [Settings.kt](app/src/main/java/local/vkprototype/ui/Settings.kt), [Equalizer.kt](app/src/main/java/local/vkprototype/ui/Equalizer.kt) | Экран настроек со сбросом кэша списков, удалением всех загрузок и проверкой списков и потока в debug, разделом «Яндекс Музыка» с включением модуля, входом и выходом, шторка эквалайзера |
 | [Mix.kt](app/src/main/java/local/vkprototype/ui/Mix.kt) | «Главная»: VK Микс или Моя волна Яндекса на фоне, пульсирующем в такт басам играющего трека, кнопка запуска, карточка играющего трека, переключатель сервиса под ней и шторка настроек VK Микса |
 | [data/Settings.kt](app/src/main/java/local/vkprototype/data/Settings.kt), [EqualizerSettings.kt](app/src/main/java/local/vkprototype/data/EqualizerSettings.kt) | Общее хранилище DataStore для темы, автозагрузки, эквалайзера, настроек микса, включения модуля Яндекса, выбранного сервиса и токена Яндекса; полосы и пресеты эквалайзера |
-| [ic_launcher.xml](app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml), [app/src/debug](app/src/debug) | Адаптивный значок приложения: две ноты на синем градиенте и монохромный слой для тематических значков. Отладочная сборка ставится рядом с релизом как «VK Music (тест)» |
+| [ic_launcher.xml](app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml), [mipmap-*dpi](app/src/main/res/mipmap-xxxhdpi), [app/src/debug](app/src/debug) | Адаптивный значок приложения: кот в наушниках на фиолетовом градиенте. Кот и монохромный слой для тематических значков лежат PNG по плотностям, фон — вектор. Отладочная сборка ставится рядом с релизом как «MusicHub (тест)» |
 | [VkWebSession.kt](app/src/main/java/local/vkprototype/vkweb/VkWebSession.kt) | WebView для входа и изменений коллекции, сессия нативных запросов списков, аудио и микса, отмена поиска, сброс кэша, выход из VK и обработка ошибок |
 | [VkAdBlock.kt](app/src/main/java/local/vkprototype/vkweb/VkAdBlock.kt), [правила](app/src/main/assets/vk-adblock.txt) | Фильтр запросов музыкального WebView на базе adblock-client и AdGuard Russian filter |
 | [VkPlayerCommand.kt](app/src/main/java/local/vkprototype/vkweb/VkPlayerCommand.kt) | Команды нативного плеера и MediaSession |
@@ -51,4 +51,4 @@
 | Модуль Яндекс Музыки: вход, списки, волна и аудио | [Яндекс Музыка](docs/IMPLEMENTATION_PLAN.md#яндекс-музыка) |
 | Проверки, сборка APK и релизы | [Проверка и выпуск](docs/IMPLEMENTATION_PLAN.md#проверка-и-выпуск) |
 
-Отладочный APK собирается в `app/build/outputs/apk/debug/app-debug.apk` с пакетом `local.vkprototype.debug` и именем «VK Music (тест)». Выпуск называется «VK Music».
+Отладочный APK собирается в `app/build/outputs/apk/debug/app-debug.apk` с пакетом `local.vkprototype.debug` и именем «MusicHub (тест)». Выпуск называется «MusicHub», файл выпуска по-прежнему `vk-music.apk`.
