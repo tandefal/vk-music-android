@@ -51,4 +51,4 @@
 | Модуль Яндекс Музыки: вход, списки, волна и аудио | [Яндекс Музыка](docs/IMPLEMENTATION_PLAN.md#яндекс-музыка) |
 | Проверки, сборка APK и релизы | [Проверка и выпуск](docs/IMPLEMENTATION_PLAN.md#проверка-и-выпуск) |
 
-Отладочный APK собирается в `app/build/outputs/apk/debug/app-debug.apk` с пакетом `local.vkprototype.debug` и именем «MusicHub (тест)». Выпуск называется «MusicHub», файл выпуска по-прежнему `vk-music.apk`.
+Отладочный APK собирается в `app/build/outputs/apk/debug/app-debug.apk` с пакетом `local.vkprototype.debug` и именем «MusicHub (тест)». Если есть неотслеживаемый `app/debug.keystore`, Gradle подписывает им отладочную сборку, и новая ставится поверх прошлой. Выпуск называется «MusicHub», файл выпуска по-прежнему `vk-music.apk`.

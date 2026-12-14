@@ -20,6 +20,13 @@ android {
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }
 
+    signingConfigs {
+        getByName("debug") {
+            // A container build starts with an empty home and a new random key; a local key keeps test builds installable over each other.
+            file("debug.keystore").takeIf { it.isFile }?.let { storeFile = it }
+        }
+    }
+
     buildTypes {
         debug {
             // Lets a test build sit next to the signed release on the same phone.
