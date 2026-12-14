@@ -71,6 +71,19 @@ internal class OfflineLibrary(private val folder: File) {
         }
     }
 
+    /** Adds VK's track id to a download saved without it; the audio stays as it is. */
+    suspend fun setTrackId(track: OfflineTrack, trackId: Long): OfflineTrack = withContext(Dispatchers.IO) {
+        val entry = track.audio.parentFile ?: throw IOException("Missing track directory")
+        val metadata = File(entry, "track.json")
+        val updated = File(entry, "track.json.tmp")
+        val modified = entry.lastModified()
+        updated.writeText(JSONObject(metadata.readText()).put("trackId", trackId).toString())
+        if (!updated.renameTo(metadata)) throw IOException("Could not update track")
+        // Downloads are listed by folder time, so the track keeps its place.
+        entry.setLastModified(modified)
+        track.copy(trackId = trackId)
+    }
+
     suspend fun remove(track: OfflineTrack) = withContext(Dispatchers.IO) {
         val entry = track.audio.parentFile ?: throw IOException("Missing track directory")
         val deleted = File(folder, ".${entry.name}")

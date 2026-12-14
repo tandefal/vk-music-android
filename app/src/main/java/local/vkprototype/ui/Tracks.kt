@@ -191,6 +191,8 @@ internal fun MusicList(
     savedIds: Set<Long>,
     savingKey: String?,
     hasMore: Boolean,
+    loadingMore: Boolean,
+    moreFailed: Boolean,
     loadMore: () -> Unit,
     onRowClick: (row: MusicRow, current: Boolean) -> Unit,
     menu: @Composable ColumnScope.(row: MusicRow, close: () -> Unit) -> Unit,
@@ -212,11 +214,24 @@ internal fun MusicList(
         }
         if (count < rows.size || hasMore) {
             item(key = "more") {
+                // Only the page the user asked for shows its progress or error; shown rows stay as they are.
+                val waiting = count >= rows.size
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    TextButton(enabled = !actionPending, onClick = {
-                        if (count >= rows.size) loadMore()
-                        count += 25
-                    }) { Text("Показать ещё") }
+                    when {
+                        waiting && loadingMore -> CircularProgressIndicator(
+                            Modifier.padding(12.dp).size(24.dp).semantics { contentDescription = "Загружаем ещё" },
+                            strokeWidth = 2.dp,
+                        )
+                        waiting && moreFailed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Не удалось загрузить", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(enabled = !actionPending, onClick = loadMore) { Text("Повторить") }
+                        }
+                        else -> TextButton(enabled = !actionPending, onClick = {
+                            if (count >= rows.size) loadMore()
+                            count += 25
+                        }) { Text("Показать ещё") }
+                    }
                 }
             }
         }

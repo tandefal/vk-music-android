@@ -279,19 +279,11 @@ internal class YandexMusic(private val context: Context, private val scope: Coro
         waveQueue = emptyList()
     }
 
-    suspend fun downloadTrack(row: MusicRow, audio: File, cover: File? = null): Long {
-        val duration = row.durationMs ?: throw IOException("Yandex track has no duration")
-        val source = api { it.audioUrl(row.yandexId) }
-        downloadFile(source, audio, listOf("audio/", "application/octet-stream"), 300_000_000, YANDEX_USER_AGENT, YANDEX_HOSTS)
-        if (cover != null) downloadCover(row, cover)
-        return duration
-    }
-
     /** Yandex serves its own files, so unlike VK the stream has no expected duration (0) to check. */
-    suspend fun stream(row: MusicRow): VkStream = VkStream(api { it.audioUrl(row.yandexId) }, 0, YANDEX_USER_AGENT)
+    suspend fun stream(row: MusicRow): VkStream = VkStream(api { it.audioUrl(row.yandexId) }, 0, YANDEX_USER_AGENT, YANDEX_HOSTS)
 
     /** A track is kept without its cover when the picture cannot be downloaded. */
-    private suspend fun downloadCover(row: MusicRow, cover: File) {
+    suspend fun downloadCover(row: MusicRow, cover: File) {
         val picture = row.cover?.let { offlineUrl(it, YANDEX_COVER_HOSTS) } ?: return
         try {
             downloadFile(picture, cover, listOf("image/"), 2_000_000, YANDEX_USER_AGENT)

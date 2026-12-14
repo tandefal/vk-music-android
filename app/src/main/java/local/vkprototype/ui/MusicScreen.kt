@@ -39,7 +39,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -373,6 +375,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
 
     LaunchedEffect(session, loginInProgress, loginRequired, showYandex, ym?.signedIn) {
         if (!favoritesSelected && (showYandex || session?.status == null)) select(source)
+        // Downloads saved before track ids were kept get them once VK is signed in.
+        if (session != null && !loginInProgress && !loginRequired) owner?.linkOldDownloads()
     }
 
     LaunchedEffect(ym, ym?.signedIn) { ym?.refresh() }
@@ -746,6 +750,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                     list, snapshot.rows, snapshot.query, player,
                                                                     currentKey, false, savedKeys, savedIds, owner?.saving,
                                                                     hasMore = snapshot.nextPage != null,
+                                                                    loadingMore = yandex.isLoading(listKey),
+                                                                    moreFailed = yandex.failed(listKey),
                                                                     loadMore = { yandex.loadMore(listKey) },
                                                                     onRowClick = { row, current ->
                                                                         if (current) fullPlayer(true)
@@ -851,6 +857,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                         list, listSnapshot.rows, listSnapshot.query, player,
                                                         currentKey, actionPending, savedKeys, savedIds, owner?.saving,
                                                         hasMore = session.hasMore(list),
+                                                        loadingMore = session.isLoadingMore(list, listSnapshot.query),
+                                                        moreFailed = session.loadMoreFailed(list, listSnapshot.query),
                                                         loadMore = { session.loadMore(list, listSnapshot.query) },
                                                         onRowClick = { row, current ->
                                                             if (current) fullPlayer(true)
@@ -892,22 +900,23 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     }
                                                 }
                                                 session.isLoadingList(list, query) -> SkeletonList()
-                                                else -> StateMessage(
-                                                    when {
-                                                        listSnapshot == null -> AppIcons.CloudOff
-                                                        list == MusicSource.SEARCH -> AppIcons.SearchOff
-                                                        else -> AppIcons.MusicOff
-                                                    },
-                                                    when {
-                                                        list == MusicSource.SEARCH && listSnapshot != null -> "Ничего не найдено"
-                                                        listSnapshot != null -> "В списке пока нет треков"
-                                                        else -> "Не удалось получить список VK"
-                                                    },
-                                                    if (listSnapshot != null) null else "Проверьте подключение и вход в аккаунт",
-                                                ) {
-                                                    OutlinedButton(onClick = { select(list, refresh = true) }) { Text("Повторить") }
-                                                    if (listSnapshot == null || list == MusicSource.COLLECTION) {
-                                                        TextButton(onClick = { openLogin() }) { Text("Войти в VK") }
+                                                else -> {
+                                                    // A lost VK sign-in has its own screen above, so here only the cause and a retry are shown.
+                                                    val failure = session.listFailure(list, query).takeIf { listSnapshot == null }
+                                                    StateMessage(
+                                                        when {
+                                                            listSnapshot == null -> AppIcons.CloudOff
+                                                            list == MusicSource.SEARCH -> AppIcons.SearchOff
+                                                            else -> AppIcons.MusicOff
+                                                        },
+                                                        when {
+                                                            list == MusicSource.SEARCH && listSnapshot != null -> "Ничего не найдено"
+                                                            listSnapshot != null -> "В списке пока нет треков"
+                                                            else -> failure?.title ?: "Не удалось получить список VK"
+                                                        },
+                                                        if (listSnapshot != null) null else failure?.hint ?: "Проверьте подключение к интернету",
+                                                    ) {
+                                                        OutlinedButton(onClick = { select(list, refresh = true) }) { Text("Повторить") }
                                                     }
                                                 }
                                             }
@@ -1001,7 +1010,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     message?.takeIf { it !in dismissed },
                     Modifier.align(Alignment.BottomCenter).safeDrawingPadding()
                         .padding(bottom = if (showPlayer) 24.dp else if (player != null && !mixHero) 152.dp else 92.dp),
-                )
+                ) {
+                    dismissed += it
+                    if (notice == it) notice = null
+                }
             }
 
             pendingRemoval?.let { track ->
@@ -1078,7 +1090,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
 }
 
 @Composable
-private fun NoticeBanner(message: String?, modifier: Modifier) {
+private fun NoticeBanner(message: String?, modifier: Modifier, onDismiss: (String) -> Unit) {
     AnimatedContent(
         message,
         modifier,
@@ -1086,13 +1098,19 @@ private fun NoticeBanner(message: String?, modifier: Modifier) {
         label = "notice",
     ) { text ->
         if (text != null) {
-            Surface(
-                Modifier.padding(horizontal = 16.dp).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.inverseSurface,
-                shadowElevation = 6.dp,
-            ) {
-                Text(text, Modifier.padding(horizontal = 16.dp, vertical = 14.dp), style = MaterialTheme.typography.bodyMedium)
+            // A swipe to either side hides the notice at once; screen readers get the same as an action.
+            SwipeToDismissBox(rememberSwipeToDismissBoxState(), backgroundContent = {}, onDismiss = { onDismiss(text) }) {
+                Surface(
+                    Modifier.padding(horizontal = 16.dp).fillMaxWidth().semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        customActions = listOf(CustomAccessibilityAction("Скрыть") { onDismiss(text); true })
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    shadowElevation = 6.dp,
+                ) {
+                    Text(text, Modifier.padding(horizontal = 16.dp, vertical = 14.dp), style = MaterialTheme.typography.bodyMedium)
+                }
             }
         } else {
             Spacer(Modifier.fillMaxWidth())

@@ -50,6 +50,31 @@ class VkMusicTest {
         assertEquals(5, continued.rows.single().index)
     }
 
+    @Test fun libraryPageContinuesPastOneThousandTracks() {
+        val response = JSONObject("""
+            {"audios":[{"owner_id":1,"id":1,"title":"One","artist":"A","duration":61}],
+             "block":{"id":"block-7","audios_ids":["1_1"],"next_from":"after-1000"}}
+        """.trimIndent())
+        val page = parseLibraryPage(response, response.getJSONObject("block"), VkCursor(1_000, "block-7", "at-1000"))
+        assertEquals(1_000, page.rows.single().index)
+        assertEquals(1_001, page.nextPage?.offset)
+    }
+
+    @Test fun trackIdsBelongToTheExactAudioVkReturned() {
+        val ids = parseVkTrackIds(org.json.JSONArray("""
+            [{"owner_id":-5,"id":7,"track_id":42},{"owner_id":1,"id":2},{"owner_id":1,"id":3,"track_id":0},{"id":4,"track_id":9}]
+        """.trimIndent()))
+        assertEquals(mapOf("-5_7" to 42L), ids)
+    }
+
+    @Test fun listErrorsNameTheirCause() {
+        assertEquals("Нет связи с VK", listFailure(java.net.SocketTimeoutException()).title)
+        assertEquals("VK прислал непонятный ответ", listFailure(org.json.JSONException("bad")).title)
+        assertEquals("VK ограничил число запросов", listFailure(VkApiError(6)).title)
+        assertEquals("VK просит пройти проверку", listFailure(VkApiError(14)).title)
+        assertTrue(listFailure(VkApiError(100)).hint.contains("100"))
+    }
+
     @Test fun parsesCatalogSectionOrderAndDeduplicatesAudioIds() {
         val response = JSONObject("""
             {"catalog":{"sections":[{"id":"other","blocks":[{"audios_ids":["1_1"]}]},

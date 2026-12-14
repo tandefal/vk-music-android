@@ -2,7 +2,9 @@ package local.vkprototype.data
 
 import kotlinx.coroutines.runBlocking
 import local.vkprototype.vkweb.MusicRow
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -39,5 +41,26 @@ class OfflineLibraryTest {
         assertTrue(hiddenNonUuid.isDirectory)
         assertTrue(visible.isDirectory)
         assertTrue(File(visible, "unfinished").isFile)
+    }
+
+    @Test fun trackIdIsAddedToAnOldDownloadWithoutTouchingItsAudio() = runBlocking {
+        val folder = temporaryFolder.newFolder("music")
+        val entry = File(folder, "12345678-1234-1234-1234-123456789abc")
+        assertTrue(entry.mkdirs())
+        File(entry, "track.m4a").writeText("audio")
+        File(entry, "track.json").writeText("""{"key":"1_2","title":"Title","artist":"Artist"}""")
+        assertTrue(entry.setLastModified(1_000_000))
+        val library = OfflineLibrary(folder)
+        val old = library.readAtStartup().single()
+        assertNull(old.trackId)
+
+        assertEquals(42L, library.setTrackId(old, 42L).trackId)
+
+        val linked = library.readAtStartup().single()
+        assertEquals(42L, linked.trackId)
+        assertEquals("1_2", linked.key)
+        assertEquals("audio", linked.audio.readText())
+        assertEquals(1_000_000L, entry.lastModified())
+        assertFalse(File(entry, "track.json.tmp").exists())
     }
 }

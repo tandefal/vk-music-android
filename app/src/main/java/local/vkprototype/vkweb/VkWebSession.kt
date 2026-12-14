@@ -32,7 +32,6 @@ import local.vkprototype.R
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.io.IOException
 
 internal data class VkPlayerControls(
@@ -46,7 +45,8 @@ internal data class VkPlayerControls(
 internal class VkWebSession(
     context: Context,
 ) : FrameLayout(context) {
-    private class ListLoad(val key: MusicListKey)
+    /** [more] marks a next page asked by «Показать ещё», which keeps the loaded rows on screen. */
+    private class ListLoad(val key: MusicListKey, val more: Boolean)
     private class TrackPage(
         val key: MusicListKey,
         val row: MusicRow,
@@ -85,6 +85,7 @@ internal class VkWebSession(
     private var requestedList: MusicListKey? = null
     private var pendingList: MusicListKey? = null
     private var listLoad by mutableStateOf<ListLoad?>(null)
+    private var failedMore by mutableStateOf<MusicListKey?>(null)
     private var trackPage: TrackPage? = null
     private var loadingMoreAt = 0L
     private var loadingMoreCount = -1
@@ -277,6 +278,13 @@ internal class VkWebSession(
     fun isLoadingList(source: MusicSource, query: String): Boolean =
         MusicListKey.of(source, query).let { listLoad?.key == it || pendingList == it }
 
+    fun isLoadingMore(source: MusicSource, query: String): Boolean =
+        listLoad?.let { it.more && it.key == MusicListKey.of(source, query) } == true
+
+    fun loadMoreFailed(source: MusicSource, query: String): Boolean = failedMore == MusicListKey.of(source, query)
+
+    fun listFailure(source: MusicSource, query: String): ListFailure? = listCache.failure(MusicListKey.of(source, query))
+
     fun selectList(source: MusicSource, query: String, refresh: Boolean = false) {
         val key = MusicListKey.of(source, query)
         // The mix shows no list: its tracks load only when it is played.
@@ -284,6 +292,7 @@ internal class VkWebSession(
         pendingList = null
         // Reselecting the active search tab keeps its results until the user leaves.
         val kept = !refresh && key.source == MusicSource.SEARCH && listCache.snapshot(key) != null
+        if (refresh && requestedList == key) listCache.retryNow(key)
         if (requestedList != key || kept || !listCache.canRequest(key, SystemClock.elapsedRealtime())) return
         if (listLoad == null) startListLoad(key)
         else if (listLoad?.key != key) pendingList = key
@@ -293,8 +302,9 @@ internal class VkWebSession(
         val view = browser ?: return
         if (loginInProgress || loginRequired || signingOut) return
         if (key.source == MusicSource.SEARCH) listCache.clearSearchResults()
-        val load = ListLoad(key)
+        val load = ListLoad(key, more = cursor != null)
         listLoad = load
+        if (failedMore == key) failedMore = null
         val client = listClient
         val cookie = CookieManager.getInstance().getCookie(VkMusicListClient.tokenUrl)
         val userAgent = view.settings.userAgentString
@@ -303,7 +313,7 @@ internal class VkWebSession(
                 val page = withContext(Dispatchers.IO) { client.load(key, cursor, cookie, userAgent) }
                 if (listLoad !== load) return@launch
                 val previous = listCache.snapshot(key).takeIf { cursor != null }?.rows.orEmpty()
-                val rows = (previous + page.rows).distinctBy { it.key }.take(1_000)
+                val rows = (previous + page.rows).distinctBy { it.key }
                 listCache.put(key, MusicSnapshot(key.source, key.query, rows, null, page.nextPage),
                     SystemClock.elapsedRealtime(), refreshed = cursor == null, keep = requestedList)
                 if (key.source == MusicSource.COLLECTION) collectionCursor = page.nextPage
@@ -313,10 +323,10 @@ internal class VkWebSession(
                     collectionCursor = null
                     loginRequired = true
                 }
-            } catch (_: IOException) {
-                if (listLoad === load) listCache.failed(key, SystemClock.elapsedRealtime())
-            } catch (_: JSONException) {
-                if (listLoad === load) listCache.failed(key, SystemClock.elapsedRealtime())
+            } catch (error: IOException) {
+                if (listLoad === load) failListLoad(load, error)
+            } catch (error: JSONException) {
+                if (listLoad === load) failListLoad(load, error)
             } finally {
                 if (listLoad === load) {
                     listLoad = null
@@ -329,6 +339,11 @@ internal class VkWebSession(
                 }
             }
         }
+    }
+
+    private fun failListLoad(load: ListLoad, error: Exception) {
+        listCache.failed(load.key, SystemClock.elapsedRealtime(), listFailure(error))
+        if (load.more) failedMore = load.key
     }
 
     private fun cancelListLoad() {
@@ -349,6 +364,7 @@ internal class VkWebSession(
     fun clearListCache() {
         cancelListLoad()
         pendingList = null
+        failedMore = null
         listCache.clear()
         collectionCursor = null
         mixSettings = null
@@ -361,6 +377,7 @@ internal class VkWebSession(
         listCache.clear()
         requestedList = null
         pendingList = null
+        failedMore = null
         collectionCursor = null
         mixSettings = null
     }
@@ -566,60 +583,43 @@ internal class VkWebSession(
     }
 
     suspend fun stream(row: MusicRow): VkStream {
-        val (track, agent) = audioInfo(row)
+        val (track, agent) = native { client, cookie, userAgent -> client.audio(row, cookie, userAgent) to userAgent }
         val (uri, duration) = resolveSource(track, agent)
-        return VkStream(uri, duration, agent)
+        return VkStream(uri, duration, agent, audioHosts)
     }
 
-    suspend fun downloadTrack(row: MusicRow, audio: File, cover: File? = null): Long {
-        val (track, agent) = audioInfo(row)
-        return downloadVkTrack(track, row, audio, cover, agent)
-    }
-
-    private suspend fun audioInfo(row: MusicRow): Pair<JSONObject, String> {
-        val view = browser ?: throw IOException("VK session is closed")
-        if (loginInProgress || loginRequired || signingOut) throw IOException("VK session is unavailable")
-        val client = listClient
-        val cookie = CookieManager.getInstance().getCookie(VkMusicListClient.tokenUrl)
-        val userAgent = view.settings.userAgentString
-        val track = withContext(Dispatchers.IO) { client.audio(row, cookie, userAgent) }
-        if (client !== listClient || signingOut) throw IOException("VK session changed")
-        return track to userAgent
-    }
-
-    suspend fun loadQueuePage(key: MusicListKey, cursor: VkCursor?): VkListPage {
-        val view = browser ?: throw IOException("VK session is closed")
-        if (loginInProgress || loginRequired || signingOut) throw IOException("VK session is unavailable")
-        val client = listClient
-        val cookie = CookieManager.getInstance().getCookie(VkMusicListClient.tokenUrl)
-        val userAgent = view.settings.userAgentString
-        val page = withContext(Dispatchers.IO) { client.load(key, cursor, cookie, userAgent) }
-        if (client !== listClient || signingOut) throw IOException("VK session changed")
-        return page
-    }
+    suspend fun loadQueuePage(key: MusicListKey, cursor: VkCursor?): VkListPage =
+        native { client, cookie, userAgent -> client.load(key, cursor, cookie, userAgent) }
 
     /** The mix settings rarely change, so VK is asked once per session. */
     suspend fun loadMixSettings(): MixSettings {
         mixSettings?.let { return it }
+        return native { client, cookie, userAgent -> client.mixSettings(cookie, userAgent) }.also { mixSettings = it }
+    }
+
+    /** VK's shared track ids for track [keys]; tracks VK does not return are left out. */
+    suspend fun trackIds(keys: List<String>): Map<String, Long> =
+        native { client, cookie, userAgent -> client.trackIds(keys, cookie, userAgent) }
+
+    /** Runs a blocking request of the native client off the main thread; a sign-out or a new session drops its answer. */
+    private suspend fun <T> native(request: (client: VkMusicListClient, cookie: String?, userAgent: String) -> T): T {
         val view = browser ?: throw IOException("VK session is closed")
         if (loginInProgress || loginRequired || signingOut) throw IOException("VK session is unavailable")
         val client = listClient
         val cookie = CookieManager.getInstance().getCookie(VkMusicListClient.tokenUrl)
         val userAgent = view.settings.userAgentString
-        val settings = withContext(Dispatchers.IO) { client.mixSettings(cookie, userAgent) }
+        val result = withContext(Dispatchers.IO) { request(client, cookie, userAgent) }
         if (client !== listClient || signingOut) throw IOException("VK session changed")
-        return settings.also { mixSettings = it }
+        return result
     }
 
     fun hasMore(source: MusicSource): Boolean =
         source == MusicSource.COLLECTION && collectionCursor != null
 
+    /** Only a tap on «Показать ещё» or its «Повторить» asks for the page, so it skips the pause after an error. */
     fun loadMore(source: MusicSource, query: String) {
         val key = MusicListKey.of(source, query)
-        if (source != MusicSource.COLLECTION || requestedList != key ||
-            listLoad != null || listCache.snapshot(key) == null ||
-            !listCache.canRetry(key, SystemClock.elapsedRealtime())
-        ) return
+        if (source != MusicSource.COLLECTION || requestedList != key || listLoad != null || listCache.snapshot(key) == null) return
         collectionCursor?.let { startListLoad(key, it) }
     }
 

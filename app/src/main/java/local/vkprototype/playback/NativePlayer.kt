@@ -10,9 +10,19 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.VkStream
 import androidx.compose.runtime.getValue
@@ -22,6 +32,8 @@ import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
+import java.io.File
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -30,6 +42,8 @@ internal class NativePlayer(
     private val context: Context,
     private val move: (delta: Int, wrap: Boolean, shuffle: Boolean) -> Boolean,
     private val onFailure: () -> Unit,
+    /** A stream cut off by the network keeps its place while this returns true and the service fetches a fresh link. */
+    private val onStreamLost: () -> Boolean,
     private val equalizerSettings: () -> EqualizerSettings,
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -41,7 +55,10 @@ internal class NativePlayer(
     private var ready = false
     private var coverUrl: String? = null
     private var shuffle = false
+    val shuffled: Boolean get() = shuffle
     private var repeat = false
+    /** The key of the streamed row and its link. */
+    private var streaming: Pair<String, VkStream>? = null
     var track by mutableStateOf<OfflineTrack?>(null)
         private set
     var state by mutableStateOf<OnlinePlayer?>(null)
@@ -59,15 +76,34 @@ internal class NativePlayer(
     fun play(item: OfflineTrack, coverUrl: String? = null, start: Boolean = true) =
         prepare(item.title, item.artist, item, null, coverUrl, start)
 
-    fun stream(row: MusicRow, source: VkStream, start: Boolean, mix: Boolean) =
-        prepare(row.title, row.artist, null, source, row.cover, start, mix)
+    /** [whole] fetches the full track at once for auto-download, which then copies it from the stream cache. */
+    fun stream(row: MusicRow, source: VkStream, start: Boolean, mix: Boolean, whole: Boolean) {
+        prepare(row.title, row.artist, null, source, row.cover, start, mix, whole, row.key)
+        if (engine != null) streaming = row.key to source
+    }
+
+    /** The link the player streams [row] with, so a download of the same row reads what the stream has cached. */
+    fun streamOf(row: MusicRow): VkStream? = streaming?.takeIf { it.first == row.key }?.second
+
+    /** The stream has fetched the whole track, so all of it is in the stream cache. */
+    val streamLoaded: Boolean
+        get() = engine?.takeIf { streaming != null }?.let { !it.isLoading && it.duration > 0 && it.bufferedPosition >= it.duration } == true
+
+    /** Continues a broken stream from the same place with a fresh link; a paused track stays paused. */
+    fun restream(source: VkStream) {
+        val player = engine ?: return
+        val key = streaming?.first ?: return
+        streaming = key to source
+        player.setMediaItem(streamItem(key, source), player.currentPosition)
+        player.prepare()
+    }
 
     private var bass: StreamBass? = null
     fun streamPulse(): Float = bass?.pulse() ?: 0f
 
     private fun prepare(
         title: String, artist: String, file: OfflineTrack?, stream: VkStream?,
-        coverUrl: String?, start: Boolean, mix: Boolean = false,
+        coverUrl: String?, start: Boolean, mix: Boolean = false, whole: Boolean = false, key: String = "",
     ) {
         releaseEngine()
         error = null
@@ -82,10 +118,14 @@ internal class NativePlayer(
                 bass = meter
                 builder.setRenderersFactory(meter.renderers(context))
             }
-            val uri = if (stream == null) Uri.fromFile(requireNotNull(file).audio) else {
-                val http = DefaultHttpDataSource.Factory().setUserAgent(stream.userAgent)
-                builder.setMediaSourceFactory(DefaultMediaSourceFactory(http))
-                Uri.parse(stream.uri.toString())
+            val item = if (stream == null) MediaItem.fromUri(Uri.fromFile(requireNotNull(file).audio)) else {
+                builder.setMediaSourceFactory(DefaultMediaSourceFactory(audioSource(context, stream)))
+                // Playback still starts after a few seconds of audio while the rest keeps coming.
+                if (whole) builder.setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
+                    WHOLE_TRACK_MS, WHOLE_TRACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                ).build())
+                streamItem(key, stream)
             }
             val player = builder.build()
             engine = player
@@ -121,10 +161,13 @@ internal class NativePlayer(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    if (engine === player) fail()
+                    if (engine !== player) return
+                    // ExoPlayer has already retried the connection; past that the service resumes with a fresh link.
+                    val network = error.errorCode in 2000..2999 || error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
+                    if (stream == null || !network || !onStreamLost()) fail()
                 }
             })
-            player.setMediaItem(MediaItem.fromUri(uri))
+            player.setMediaItem(item)
             player.playWhenReady = start
             player.prepare()
             refresh()
@@ -184,6 +227,7 @@ internal class NativePlayer(
     private fun releaseEngine() {
         handler.removeCallbacks(update)
         ready = false
+        streaming = null
         equalizer?.release()
         equalizer = null
         val old = engine
@@ -198,7 +242,7 @@ internal class NativePlayer(
         player.play()
     }
 
-    private fun fail() {
+    fun fail() {
         stop()
         onFailure()
         error = "Не удалось воспроизвести трек"
@@ -217,6 +261,83 @@ internal class NativePlayer(
 
     private fun time(ms: Int): String = String.format(Locale.ROOT, "%d:%02d", ms / 60_000, ms / 1_000 % 60)
 }
+
+/** Far longer than a track, so with auto-download the player fetches the whole track (ExoPlayer still caps the bytes). */
+private const val WHOLE_TRACK_MS = 30 * 60_000
+
+/** The cache key follows the track, not its link: VK and Yandex sign every link anew. */
+internal fun streamKey(key: String, stream: VkStream) = "$key:${stream.duration}"
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun streamItem(key: String, stream: VkStream): MediaItem =
+    MediaItem.Builder().setUri(stream.uri.toString()).setCustomCacheKey(streamKey(key, stream)).build()
+
+/** Streamed audio stays on disk for a while, so saving or replaying a track does not download it again. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal object StreamCache {
+    @Volatile private var cache: SimpleCache? = null
+
+    fun get(context: Context): SimpleCache = cache ?: synchronized(this) {
+        cache ?: SimpleCache(File(context.cacheDir, "stream-audio"), LeastRecentlyUsedCacheEvictor(200L shl 20),
+            StandaloneDatabaseProvider(context.applicationContext)).also { cache = it }
+    }
+}
+
+/** Network audio through the stream cache. Only [VkStream.hosts] may serve it, also after a redirect. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()) =
+    CacheDataSource.Factory().setCache(StreamCache.get(context))
+        .setUpstreamDataSourceFactory(http.setUserAgent(stream.userAgent).let { factory ->
+            DataSource.Factory { AllowedHostSource(factory.createDataSource(), stream.hosts) }
+        })
+        // A broken cache file fails one read; the next attempt goes to the network.
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class AllowedHostSource(private val upstream: DataSource, private val hosts: Set<String>) : DataSource by upstream {
+    override fun open(dataSpec: DataSpec): Long {
+        val length = upstream.open(dataSpec)
+        val host = upstream.uri?.host?.lowercase()
+        if (host == null || hosts.none { host == it || host.endsWith(".$it") }) {
+            upstream.close()
+            throw IOException("Audio came from an unexpected host")
+        }
+        return length
+    }
+}
+
+/**
+ * Saves the track behind [stream] to [target]: what the stream has cached is copied, only the rest is downloaded.
+ * Returns the copied size.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal suspend fun copyStream(context: Context, key: String, stream: VkStream, target: File, limit: Long): Long =
+    withContext(Dispatchers.IO) {
+        val http = DefaultHttpDataSource.Factory().setContentTypePredicate { type ->
+            type.startsWith("audio/") || type.startsWith("application/octet-stream")
+        }
+        val source = audioSource(context, stream, http).createDataSource()
+        try {
+            val length = source.open(DataSpec.Builder().setUri(stream.uri.toString()).setKey(streamKey(key, stream)).build())
+            if (length > limit) throw IOException("Audio file is too large")
+            var copied = 0L
+            target.outputStream().use { output ->
+                val buffer = ByteArray(32_768)
+                while (true) {
+                    ensureActive()
+                    val count = source.read(buffer, 0, buffer.size)
+                    if (count == C.RESULT_END_OF_INPUT) break
+                    copied += count
+                    if (copied > limit) throw IOException("Audio file is too large")
+                    output.write(buffer, 0, count)
+                }
+            }
+            if (copied == 0L || length != C.LENGTH_UNSET.toLong() && copied != length) throw IOException("Audio file is incomplete")
+            copied
+        } finally {
+            source.close()
+        }
+    }
 
 /** Device equalizers have their own band count and centres, so each band takes the interpolated gain. */
 private fun Equalizer.applySettings(settings: EqualizerSettings) {

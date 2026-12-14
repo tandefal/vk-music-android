@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,11 +50,13 @@ import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkCursor
 import local.vkprototype.vkweb.VkApiError
+import local.vkprototype.vkweb.VkListLoginRequired
 import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.VkPlayerCommand
 import local.vkprototype.vkweb.VkPlayerControls
 import local.vkprototype.vkweb.VkWebSession
 import local.vkprototype.vkweb.VkStream
+import local.vkprototype.vkweb.downloadVkCover
 import local.vkprototype.vkweb.sameRecording
 import local.vkprototype.ymusic.YandexLoginRequired
 import local.vkprototype.ymusic.YandexMusic
@@ -74,7 +77,7 @@ internal class PlaybackProbeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val library by lazy { OfflineLibrary(this) }
-    val player by lazy { NativePlayer(this, ::move, { online = null }) { equalizer } }
+    val player by lazy { NativePlayer(this, ::move, { online = null }, ::streamLost) { equalizer } }
     var equalizer by mutableStateOf(EqualizerSettings())
         private set
     private var equalizerLoaded = false
@@ -93,6 +96,19 @@ internal class PlaybackProbeService : Service() {
     private var removedIndex: Int? = null
     private var queueCursor: VkCursor? = null
     private var queuePageJob: Job? = null
+    /** A page asked for before the queue runs out: the next mix batch or, with shuffle, more of the list. */
+    private var prefetchJob: Job? = null
+    private var prefetchAt = 0L
+    /** Keys played this round, so with shuffle no track repeats before the others have played. */
+    private val played = mutableSetOf<String>()
+    /** The link of the next mix track, fetched while the current one ends. */
+    private var nextStream: Pair<String, VkStream>? = null
+    private var nextStreamAt = 0L
+    private var nextStreamKey: String? = null
+    private var recovery: Job? = null
+    private var recoveries = 0
+    private var lostAt = 0L
+    private var linkingDownloads = false
     var favorites by mutableStateOf(emptyList<OfflineTrack>())
         private set
     var saving by mutableStateOf<String?>(null)
@@ -119,6 +135,7 @@ internal class PlaybackProbeService : Service() {
             val owner = mediaSession ?: return
             val playing = player.state
             if (autoDownload && player.isPlaying) autoSave()
+            if (player.isPlaying) prefetch()
             val pending = online?.takeIf { playing == null && playbackJob?.isActive == true }
             val state = playing ?: pending?.row?.let { row ->
                 OnlinePlayer(row.title, row.artist, null, null, "", "", false, false, false, row.cover, null, null)
@@ -181,7 +198,8 @@ internal class PlaybackProbeService : Service() {
 
     private fun autoSave() {
         val track = online?.takeIf { it.source == MusicSource.COLLECTION } ?: return
-        if (saving != null || removedIndex != null || SystemClock.elapsedRealtime() < retrySaveAt) return
+        // The save waits until the stream has fetched the whole track and then copies it from the stream cache.
+        if (saving != null || removedIndex != null || SystemClock.elapsedRealtime() < retrySaveAt || !player.streamLoaded) return
         saveTrack(track.source, track.row, quiet = true)
     }
 
@@ -212,9 +230,15 @@ internal class PlaybackProbeService : Service() {
     }
 
     fun playOffline(track: OfflineTrack) {
+        played.clear()
+        startOffline(track)
+    }
+
+    private fun startOffline(track: OfflineTrack) {
         clearPlayback()
         offlineNotice = null
         player.play(track)
+        played += track.key
         startMediaControls()
     }
 
@@ -222,9 +246,21 @@ internal class PlaybackProbeService : Service() {
         val snapshot = if (row.isYandex) yandex.snapshot(MusicListKey(source, query))
         else (session ?: return onResult(false)).listSnapshot(source, query)
         collectionSnapshot = snapshot.takeIf { source == MusicSource.COLLECTION }
-        onlineQueue = snapshot?.rows.orEmpty().ifEmpty { listOf(row) }
-        queueCursor = snapshot?.nextPage
+        val playing = online
+        if (playing == null || playing.source != source || playing.query != query || playing.row.isYandex != row.isYandex) {
+            onlineQueue = emptyList()
+            played.clear()
+        }
+        // Another track of the same list keeps the later pages the queue has already loaded.
+        adoptList(snapshot?.rows.orEmpty().ifEmpty { listOf(row) }, snapshot?.nextPage)
         playOnlineTrack(OnlineTrack(source, query, row), onResult)
+    }
+
+    /** Takes the fresh first pages of the playing list and keeps the later pages the queue has loaded after them. */
+    private fun adoptList(rows: List<MusicRow>, cursor: VkCursor?) {
+        val kept = if (cursor != null) mergeQueue(rows, onlineQueue) else rows
+        if (kept.size == rows.size) queueCursor = cursor
+        onlineQueue = kept
     }
 
     /**
@@ -264,13 +300,19 @@ internal class PlaybackProbeService : Service() {
         queuePageJob?.cancel()
         queuePageJob = null
         playbackJob?.cancel()
+        recovery?.cancel()
+        recoveries = 0
         player.stop()
         online = track
+        played += track.row.key
         removedIndex = null
         retrySaveAt = 0L
         playWhenReady = start
         offlineNotice = null
         startMediaControls()
+        // A link fetched ahead saves a request; an old one may have expired.
+        val prepared = nextStream?.takeIf { it.first == track.row.key && SystemClock.elapsedRealtime() - nextStreamAt < 300_000 }
+        nextStream = null
         playbackJob = work.launch {
             try {
                 libraryStartup.join()
@@ -278,9 +320,10 @@ internal class PlaybackProbeService : Service() {
                 if (saved != null) {
                     player.play(saved, coverUrl = track.row.cover, start = playWhenReady)
                 } else {
-                    val stream = stream(track.row)
+                    val stream = prepared?.second ?: stream(track.row)
                     ensureActive()
-                    player.stream(track.row, stream, playWhenReady, track.source == MusicSource.MIX)
+                    player.stream(track.row, stream, playWhenReady, track.source == MusicSource.MIX,
+                        whole = autoDownload && track.source == MusicSource.COLLECTION)
                 }
                 onResult(player.error == null)
             } catch (error: CancellationException) {
@@ -327,58 +370,76 @@ internal class PlaybackProbeService : Service() {
                 // A refreshed first page cannot tell us where a track on a later page went.
                 if (present || recent.nextPage == null || removedIndex != null && oldIndex < recent.rows.size) {
                     removedIndex = if (present) null else oldIndex.coerceIn(0, recent.rows.size)
-                    onlineQueue = recent.rows
-                    queueCursor = recent.nextPage
+                    adoptList(recent.rows, recent.nextPage)
                 }
             }
+            val more = queueCursor != null || prefetchJob?.isActive == true
             // The mix is random already, and shuffling inside one batch would never ask VK for the next.
-            val random = shuffle && current.source != MusicSource.MIX
+            if (shuffle && current.source != MusicSource.MIX) {
+                // Pages not loaded yet come before a new round, so every track of the list gets its turn.
+                if (more && onlineQueue.all { it.key in played }) return loadNextForQueue(current, shuffled = true)
+                playOnlineTrack(current.copy(row = shuffleNext(onlineQueue, current.row.key, played) { it.key } ?: return false))
+                return true
+            }
             val index = onlineQueue.indexOfFirst { it.key == current.row.key }.takeIf { it >= 0 }
                 ?: onlineQueue.indexOfFirst { it.sameRecording(current.row) }
             val gap = removedIndex
-            if (delta > 0 && !random && (gap ?: (index + 1)) == onlineQueue.size && queueCursor != null) {
-                return loadNextForQueue(current)
+            if (delta > 0 && (gap ?: (index + 1)) == onlineQueue.size && more) {
+                return loadNextForQueue(current, shuffled = false)
             }
-            val next = adjacent(onlineQueue, onlineQueue.getOrNull(index), delta, wrap, random, gap) ?: return false
+            val next = adjacent(onlineQueue, onlineQueue.getOrNull(index), delta, wrap, gap) ?: return false
             playOnlineTrack(current.copy(row = next))
         } else {
             val queue = if (yandexEnabled) favorites else favorites.filterNot { isYandexKey(it.key) }
-            val next = adjacent(queue, player.track, delta, wrap, shuffle) ?: return false
-            playOffline(next)
+            val next = if (shuffle) shuffleNext(queue, player.track?.key, played) { it.key }
+            else adjacent(queue, player.track, delta, wrap)
+            startOffline(next ?: return false)
         }
         return true
     }
 
-    private fun loadNextForQueue(current: OnlineTrack): Boolean {
+    private fun loadNextForQueue(current: OnlineTrack, shuffled: Boolean): Boolean {
         if (!current.row.isYandex && session == null) return false
         if (queuePageJob?.isActive == true) return true
-        val offset = queueCursor ?: return false
+        val pending = prefetchJob?.takeIf { it.isActive }
+        if (pending == null && queueCursor == null) return false
+        val last = onlineQueue.lastOrNull()?.key
         playWhenReady = true
         queuePageJob = work.launch {
             try {
-                var cursor: VkCursor? = offset
+                // A page the queue is already fetching is awaited instead of asked for twice.
+                pending?.join()
+                if (online !== current) return@launch
+                var added: List<MusicRow> = when {
+                    pending == null -> emptyList()
+                    shuffled -> onlineQueue.filter { it.key !in played }
+                    else -> onlineQueue.drop(onlineQueue.indexOfLast { it.key == last } + 1)
+                }
+                var cursor = queueCursor
                 val seen = onlineQueue.mapTo(mutableSetOf()) { it.key }
                 seen.add(current.row.key)
                 // The mix never runs out, so batches of repeats stop after a few requests instead of looping.
                 var attempts = if (current.source == MusicSource.MIX) 3 else Int.MAX_VALUE
-                while (cursor != null && attempts-- > 0) {
-                    val page = queuePage(current.source, current.query, current.row.isYandex, cursor)
+                while (added.isEmpty() && cursor != null && attempts-- > 0) {
+                    val page = retryNetwork { queuePage(current.source, current.query, current.row.isYandex, cursor) }
                     ensureActive()
                     if (online !== current) return@launch
                     queueCursor = page.nextPage
-                    val added = page.rows.filter { row ->
+                    added = page.rows.filter { row ->
                         seen.add(row.key) &&
                             !(current.source == MusicSource.COLLECTION && !row.isYandex && session?.recentlyRemoved(row) == true)
                     }
-                    if (added.isNotEmpty()) {
-                        onlineQueue = appendQueuePage(current.source, onlineQueue, added)
-                        queuePageJob = null
-                        playOnlineTrack(current.copy(row = added.first()), start = playWhenReady)
-                        return@launch
-                    }
+                    if (added.isNotEmpty()) onlineQueue = appendQueuePage(current.source, onlineQueue, added)
                     cursor = page.nextPage
                 }
-                player.command(VkPlayerCommand.PAUSE, 0)
+                val next = if (shuffled) added.randomOrNull() ?: shuffleNext(onlineQueue, current.row.key, played) { it.key }
+                else added.firstOrNull()
+                if (next == null) {
+                    player.command(VkPlayerCommand.PAUSE, 0)
+                    return@launch
+                }
+                queuePageJob = null
+                playOnlineTrack(current.copy(row = next), start = playWhenReady)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -388,6 +449,131 @@ internal class PlaybackProbeService : Service() {
         return true
     }
 
+    /** Fetches a page before the queue runs out: the next mix batch when three tracks are left, with shuffle more of the list. */
+    private fun prefetch() {
+        val track = online ?: return
+        val index = onlineQueue.indexOfFirst { it.key == track.row.key }
+        if (track.source == MusicSource.MIX && index >= 0) prepareNextStream(onlineQueue.getOrNull(index + 1))
+        val cursor = queueCursor ?: return
+        if (prefetchJob?.isActive == true || queuePageJob?.isActive == true || SystemClock.elapsedRealtime() < prefetchAt) return
+        val wanted = if (track.source == MusicSource.MIX) index >= 0 && onlineQueue.size - index - 1 <= 3
+        else player.shuffled && onlineQueue.size < SHUFFLE_QUEUE_LIMIT
+        if (!wanted) return
+        prefetchJob = work.launch {
+            try {
+                val page = retryNetwork { queuePage(track.source, track.query, track.row.isYandex, cursor) }
+                // A queue replaced meanwhile has pages of its own.
+                if (queueCursor !== cursor) return@launch
+                queueCursor = page.nextPage
+                val seen = onlineQueue.mapTo(mutableSetOf()) { it.key }
+                onlineQueue = appendQueuePage(track.source, onlineQueue, page.rows.filter { row ->
+                    seen.add(row.key) &&
+                        !(track.source == MusicSource.COLLECTION && !row.isYandex && session?.recentlyRemoved(row) == true)
+                })
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Nothing is lost: the end of the queue asks for the page again.
+            } finally {
+                // One page at a time with a pause, so a long list does not flood VK with requests.
+                prefetchAt = SystemClock.elapsedRealtime() + 10_000
+            }
+        }
+    }
+
+    /** The next mix track gets its link while the current one ends, so it starts without a pause. */
+    private fun prepareNextStream(next: MusicRow?) {
+        val state = player.state ?: return
+        val left = (state.durationMs ?: return) - (state.positionMs ?: return)
+        if (next == null || left > 30_000 || nextStreamKey == next.key || favorites.any { it.matches(next) }) return
+        nextStreamKey = next.key
+        work.launch {
+            try {
+                val stream = stream(next)
+                nextStream = next.key to stream
+                nextStreamAt = SystemClock.elapsedRealtime()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // The track asks for its link when it starts.
+            }
+        }
+    }
+
+    /** A dropped connection gets two more tries; refusals and sign-in problems are final. */
+    private suspend fun <T> retryNetwork(request: suspend () -> T): T {
+        for (wait in longArrayOf(2_000, 5_000)) {
+            try {
+                return request()
+            } catch (error: IOException) {
+                if (error is VkApiError || error is VkListLoginRequired || error is YandexLoginRequired ||
+                    error is YandexPlusRequired) throw error
+            }
+            delay(wait)
+        }
+        return request()
+    }
+
+    /** A stream the network cut off continues from its place with a fresh link, a few times per track at most. */
+    private fun streamLost(): Boolean {
+        val track = online ?: return false
+        if (recovery?.isActive == true) return true
+        val position = player.position().toLong()
+        // Playing on for a while after the last loss means the connection came back.
+        if (position - lostAt > 10_000) recoveries = 0
+        lostAt = position
+        if (recoveries >= RECOVERY_DELAYS.size) return false
+        if (recoveries == 0) offlineNotice = "Связь прервалась, пробуем продолжить"
+        val wait = RECOVERY_DELAYS[recoveries++]
+        recovery = work.launch {
+            delay(wait)
+            try {
+                val source = stream(track.row)
+                // A pause pressed meanwhile stays: the player keeps its own play state.
+                if (online === track) player.restream(source)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                recovery = null
+                if (online === track && !streamLost()) player.fail()
+            }
+        }
+        return true
+    }
+
+    /**
+     * Downloads saved before track ids were kept get VK's id of the exact track they were saved from,
+     * so a new copy of the same recording is recognised. Titles are never compared.
+     */
+    fun linkOldDownloads() {
+        val vk = session ?: return
+        if (linkingDownloads) return
+        linkingDownloads = true
+        work.launch {
+            try {
+                libraryStartup.join()
+                val old = favorites.filter { it.trackId == null && !isYandexKey(it.key) }
+                if (old.isEmpty()) return@launch
+                val ids = vk.trackIds(old.map { it.key })
+                for (track in old) {
+                    val id = ids[track.key] ?: continue
+                    try {
+                        val linked = library.setTrackId(track, id)
+                        favorites = favorites.map { if (it == track) linked else it }
+                    } catch (_: IOException) {
+                        // The download keeps working by its key.
+                    }
+                }
+            } catch (error: CancellationException) {
+                linkingDownloads = false
+                throw error
+            } catch (_: Exception) {
+                // The next start of the screen tries again.
+                linkingDownloads = false
+            }
+        }
+    }
+
     private suspend fun queuePage(source: MusicSource, query: String, yandexList: Boolean, cursor: VkCursor?): VkListPage =
         if (yandexList) yandex.loadQueuePage(MusicListKey(source, query), cursor)
         else (session ?: throw IOException("VK session is closed")).loadQueuePage(MusicListKey.of(source, query), cursor)
@@ -395,9 +581,15 @@ internal class PlaybackProbeService : Service() {
     private suspend fun stream(row: MusicRow): VkStream =
         if (row.isYandex) yandex.stream(row) else (session ?: throw IOException("VK session is closed")).stream(row)
 
-    private suspend fun download(row: MusicRow, audio: File, cover: File?): Long =
-        if (row.isYandex) yandex.downloadTrack(row, audio, cover)
-        else (session ?: throw IOException("VK session is closed")).downloadTrack(row, audio, cover)
+    /** Copies what the stream has cached and downloads only the rest; returns the duration the file must have. */
+    private suspend fun download(row: MusicRow, audio: File, cover: File): Long {
+        val expected = if (row.isYandex) row.durationMs ?: throw IOException("Yandex track has no duration") else null
+        // The playing link is reused only when everything is cached: a part still missing may need a fresh link.
+        val source = player.streamOf(row)?.takeIf { player.streamLoaded } ?: stream(row)
+        copyStream(applicationContext, row.key, source, audio, if (row.isYandex) 300_000_000 else 100_000_000)
+        if (row.isYandex) yandex.downloadCover(row, cover) else downloadVkCover(row, cover, source.userAgent)
+        return expected ?: source.duration
+    }
 
     private fun failure(error: Exception, fallback: String): String = when (error) {
         is YandexPlusRequired -> "Для полных треков нужна подписка Яндекс Плюс"
@@ -408,9 +600,15 @@ internal class PlaybackProbeService : Service() {
     private fun clearPlayback() {
         queuePageJob?.cancel()
         queuePageJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
         queueCursor = null
         playbackJob?.cancel()
         playbackJob = null
+        recovery?.cancel()
+        recovery = null
+        nextStream = null
+        nextStreamKey = null
         player.stop()
         online = null
         onlineQueue = emptyList()
@@ -695,6 +893,10 @@ internal class PlaybackProbeService : Service() {
         const val START = "local.vkprototype.playback.START"
         const val STOP = "local.vkprototype.playback.STOP"
         const val STOP_ICON = android.R.drawable.ic_menu_close_clear_cancel
+        /** The background loader of a shuffled list stops here to keep the queue's memory in check. */
+        const val SHUFFLE_QUEUE_LIMIT = 10_000
+        /** Waits before each attempt to resume a broken stream; the count limits the attempts. */
+        val RECOVERY_DELAYS = longArrayOf(2_000, 5_000, 15_000)
     }
 }
 
@@ -709,16 +911,28 @@ internal fun pendingPlaybackIntent(command: VkPlayerCommand, previous: Boolean):
 internal fun appendQueuePage(source: MusicSource, queue: List<MusicRow>, added: List<MusicRow>): List<MusicRow> =
     if (source == MusicSource.MIX) (queue + added).takeLast(100) else queue + added
 
-internal fun <T> adjacent(items: List<T>, current: T?, delta: Int, wrap: Boolean, shuffle: Boolean,
-                         removedIndex: Int? = null): T? {
+internal fun <T> adjacent(items: List<T>, current: T?, delta: Int, wrap: Boolean, removedIndex: Int? = null): T? {
     if (removedIndex != null) {
         if (items.isEmpty()) return null
-        if (shuffle) return items.random()
         val next = if (delta > 0) removedIndex else removedIndex - 1
         return items.getOrNull(if (wrap) Math.floorMod(next, items.size) else next)
     }
     val index = items.indexOf(current)
     if (index < 0) return null
-    if (shuffle && items.size > 1) return items.filter { it != current }.random()
     return items.getOrNull(if (wrap) (index + delta + items.size) % items.size else index + delta)
+}
+
+/** A random item not in [played]; once all have played a new round starts, without [current] coming first. */
+internal fun <T> shuffleNext(items: List<T>, current: String?, played: MutableSet<String>, key: (T) -> String): T? =
+    items.filter { key(it) !in played }.randomOrNull() ?: run {
+        played.clear()
+        current?.let(played::add)
+        items.filter { key(it) !in played }.randomOrNull()
+    }
+
+/** The [fresh] first pages of a list, then the rows [old] had loaded after the last row both share. */
+internal fun mergeQueue(fresh: List<MusicRow>, old: List<MusicRow>): List<MusicRow> {
+    val keys = fresh.mapTo(HashSet()) { it.key }
+    val last = old.indexOfLast { it.key in keys }
+    return if (last < 0) fresh else fresh + old.subList(last + 1, old.size).filter { it.key !in keys }
 }

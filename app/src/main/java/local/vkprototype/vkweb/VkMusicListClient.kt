@@ -1,6 +1,7 @@
 package local.vkprototype.vkweb
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -11,6 +12,19 @@ import java.util.Locale
 internal class VkListLoginRequired : IOException()
 
 internal class VkApiError(val code: Int) : IOException("VK rejected the music request ($code)")
+
+/** Why a VK list did not load, in words for the user: the network, a refusal by VK or an answer the app cannot read. */
+internal data class ListFailure(val title: String, val hint: String)
+
+internal fun listFailure(error: Exception): ListFailure = when (error) {
+    is VkApiError -> when (error.code) {
+        6, 9, 29 -> ListFailure("VK ограничил число запросов", "Подождите минуту и повторите")
+        14 -> ListFailure("VK просит пройти проверку", "Подождите несколько минут и повторите")
+        else -> ListFailure("VK отклонил запрос", "Код ошибки VK: ${error.code}")
+    }
+    is JSONException -> ListFailure("VK прислал непонятный ответ", "Возможно, VK изменил формат. Повторите позже")
+    else -> ListFailure("Нет связи с VK", "Проверьте подключение к интернету")
+}
 
 internal class VkCursor(val offset: Int, val block: String? = null, val from: String? = null)
 
@@ -49,7 +63,7 @@ internal class VkMusicListClient {
                             blocks.optJSONObject(index)?.takeIf { it.has("audios_ids") }
                         }
                         if (block == null && (response.optJSONArray("audios")?.length() ?: 0) == 0) VkListPage(emptyList())
-                        else parseLibraryPage(response, block ?: throw IOException("Missing library block"), null)
+                        else parseLibraryPage(response, block ?: throw JSONException("Missing library block"), null)
                     }
                 }
                 MusicSource.CHART -> {
@@ -71,7 +85,7 @@ internal class VkMusicListClient {
         val sections = response.getJSONObject("catalog").getJSONArray("sections")
         return (0 until sections.length()).firstNotNullOfOrNull { index ->
             sections.optJSONObject(index)?.takeIf { librarySection.containsMatchIn(it.optString("url")) }?.getString("id")
-        } ?: throw IOException("Missing VK library")
+        } ?: throw JSONException("Missing VK library")
     }
 
     fun mixSettings(cookie: String?, userAgent: String): MixSettings = withToken(cookie, userAgent) { token ->
@@ -93,6 +107,18 @@ internal class VkMusicListClient {
                 throw IOException("VK track is unavailable")
             }
             item
+        }
+    }
+
+    /** VK's shared track ids of the tracks under [keys], a hundred per request. */
+    fun trackIds(keys: List<String>, cookie: String?, userAgent: String): Map<String, Long> = withToken(cookie, userAgent) { token ->
+        buildMap {
+            for (chunk in keys.filter(trackKey::matches).distinct().chunked(100)) {
+                val response = post("$apiOrigin/method/audio.getById?$apiQuery",
+                    mapOf("audios" to chunk.joinToString(","), "access_token" to token), userAgent)
+                checkApiError(response)
+                putAll(parseVkTrackIds(response.getJSONArray("response")))
+            }
         }
     }
 
@@ -192,10 +218,20 @@ internal fun parseLibraryPage(response: JSONObject, block: JSONObject, cursor: V
     val rows = parseVkAudioRows(response.optJSONArray("audios") ?: JSONArray(), 0).associateBy { it.key }
     val ordered = orderVkLibraryRows(List(ids.length()) { ids.getString(it) }, rows, offset)
     val from = (block.opt("next_from") as? String)?.takeIf { it.isNotBlank() && it != cursor?.from }
-    val next = offset + ids.length()
-    val continuation = if (from != null && ids.length() > 0 && next < 1_000)
-        VkCursor(next, cursor?.block ?: block.getString("id"), from) else null
-    return VkListPage(ordered.take(1_000 - offset), continuation)
+    val continuation = if (from != null && ids.length() > 0)
+        VkCursor(offset + ids.length(), cursor?.block ?: block.getString("id"), from) else null
+    return VkListPage(ordered, continuation)
+}
+
+/** Track keys ("owner_id") of an `audio.getById` answer with the shared `track_id` VK gives the recording. */
+internal fun parseVkTrackIds(items: JSONArray): Map<String, Long> = buildMap {
+    for (index in 0 until items.length()) {
+        val audio = items.optJSONObject(index) ?: continue
+        val trackId = audio.optLong("track_id").takeIf { it > 0 } ?: continue
+        val owner = audio.optLong("owner_id")
+        val id = audio.optLong("id")
+        if (owner != 0L && id > 0L) put(owner.toString() + "_" + id, trackId)
+    }
 }
 
 internal fun orderVkLibraryRows(keys: List<String>, rows: Map<String, MusicRow>, offset: Int = 0): List<MusicRow> =

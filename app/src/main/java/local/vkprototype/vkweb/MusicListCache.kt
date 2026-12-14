@@ -26,6 +26,7 @@ internal class MusicListCache {
 
     private val entries = mutableStateMapOf<MusicListKey, Entry>()
     private val retryAt = mutableMapOf<MusicListKey, Long>()
+    private val failures = mutableStateMapOf<MusicListKey, ListFailure>()
     // VK can return the old collection right after an add or remove, so the app's own changes stay on top for a minute.
     private val changes = mutableStateListOf<Change>()
 
@@ -39,10 +40,19 @@ internal class MusicListCache {
         val snapshot = collection.snapshot
         if (snapshot.rows.any { it.sameRecording(row) }) return true
         // Absence from a partial collection says nothing about the remaining pages.
-        return if (snapshot.nextPage == null && snapshot.rows.size < 1_000) false else null
+        return if (snapshot.nextPage == null) false else null
     }
 
     fun snapshot(key: MusicListKey): MusicSnapshot? = entries[key]?.snapshot
+
+    /** Why the last request for [key] failed, until a later one succeeds. */
+    fun failure(key: MusicListKey): ListFailure? = failures[key]
+
+    /** «Повторить» asks VK at once, past the pause after an error and the minute a loaded list is kept. */
+    fun retryNow(key: MusicListKey) {
+        retryAt.remove(key)
+        entries[key]?.let { entries[key] = it.copy(expiresAt = 0) }
+    }
 
     /** The row holding the same recording in the loaded part of My Music; VK can keep a saved copy under its own id. */
     fun collectionRow(row: MusicRow): MusicRow? =
@@ -51,10 +61,11 @@ internal class MusicListCache {
     fun canRequest(key: MusicListKey, now: Long): Boolean =
         now >= (entries[key]?.expiresAt ?: 0) && canRetry(key, now)
 
-    fun canRetry(key: MusicListKey, now: Long): Boolean = now >= (retryAt[key] ?: 0)
+    private fun canRetry(key: MusicListKey, now: Long): Boolean = now >= (retryAt[key] ?: 0)
 
     fun clearSearchResults() {
         entries.keys.filter { it.source == MusicSource.SEARCH }.forEach(entries::remove)
+        failures.keys.filter { it.source == MusicSource.SEARCH }.forEach(failures::remove)
     }
 
     fun put(
@@ -68,6 +79,7 @@ internal class MusicListCache {
         }
         val rows = if (key.source == MusicSource.COLLECTION) withChanges(snapshot.rows, now) else snapshot.rows
         val entry = Entry(snapshot.copy(rows = rows, player = null), expiry)
+        failures.remove(key)
         if (existing == entry) return
         if (refreshed) {
             entries.entries.filter { it.key != key && it.key != keep && it.value.expiresAt <= now }
@@ -77,7 +89,8 @@ internal class MusicListCache {
         entries[key] = entry
     }
 
-    fun failed(key: MusicListKey, now: Long) {
+    fun failed(key: MusicListKey, now: Long, failure: ListFailure) {
+        failures[key] = failure
         if (key.source == MusicSource.SEARCH) return
         retryAt.entries.removeAll { it.value <= now }
         retryAt[key] = now + 5_000
@@ -114,6 +127,7 @@ internal class MusicListCache {
     fun clear() {
         entries.clear()
         retryAt.clear()
+        failures.clear()
         changes.clear()
     }
 }

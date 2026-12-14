@@ -15,13 +15,6 @@ import java.time.Duration
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 
-internal suspend fun downloadVkTrack(track: JSONObject, row: MusicRow, audio: File, cover: File?, userAgent: String): Long {
-    val (source, duration) = resolveSource(track, userAgent)
-    downloadFile(source, audio, listOf("audio/mp4"), 100_000_000, userAgent)
-    if (cover != null) downloadVkCover(row, cover, userAgent)
-    return duration
-}
-
 /** A track is kept without its cover when the picture cannot be downloaded. */
 internal suspend fun downloadVkCover(row: MusicRow, cover: File, userAgent: String) {
     val picture = row.cover?.let { offlineUrl(it, setOf("vkuserphoto.ru", "userapi.com")) } ?: return
@@ -107,7 +100,7 @@ internal fun parseVkManifest(bytes: ByteArray, uri: URI, expectedSeconds: Long):
 
 private data class AudioRepresentation(val bandwidth: Long, var base: String? = null, var segmentBase: Boolean = false)
 
-private val audioHosts = setOf("vkuser.net", "okcdn.ru")
+internal val audioHosts = setOf("vkuser.net", "okcdn.ru")
 
 internal fun offlineUrl(text: String, hosts: Set<String>): URI? {
     val uri = runCatching { URI(text) }.getOrNull() ?: return null
@@ -167,7 +160,8 @@ internal suspend fun downloadFile(
     throw IOException("Too many redirects for offline file")
 }
 
-internal class VkStream(val uri: URI, val duration: Long, val userAgent: String)
+/** An audio link; [hosts] are the only ones allowed to serve it, also after a redirect. */
+internal class VkStream(val uri: URI, val duration: Long, val userAgent: String, val hosts: Set<String>)
 
 internal suspend fun resolveSource(track: JSONObject, userAgent: String): Pair<URI, Long> {
     val streams = track.getJSONArray("audio_streams")

@@ -8,6 +8,21 @@ class MusicListCacheTest {
     private val key = MusicListKey.of(MusicSource.CHART)
     private val row = MusicRow("track-1", 0, "Track", "Artist", "3:00")
     private fun snapshot() = MusicSnapshot(MusicSource.CHART, "", listOf(row), null)
+    private val failure = ListFailure("Нет связи с VK", "Проверьте подключение к интернету")
+
+    @Test fun retryNowSkipsThePauseAfterAnErrorAndTheMinuteOfALoadedList() {
+        cache.failed(key, now = 10_000, failure)
+        assertEquals(failure, cache.failure(key))
+        cache.retryNow(key)
+        assertTrue(cache.canRequest(key, 10_001))
+
+        cache.put(key, snapshot().copy(rows = emptyList()), now = 20_000, refreshed = true)
+        assertNull(cache.failure(key))
+        assertFalse(cache.canRequest(key, 20_001))
+        cache.retryNow(key)
+        assertTrue(cache.canRequest(key, 20_001))
+        assertEquals(emptyList<MusicRow>(), cache.snapshot(key)?.rows)
+    }
 
     @Test fun refreshedSnapshotExpiresAfterSixtySecondsAndCanBeRefreshed() {
         cache.put(key, snapshot(), now = 1_000, refreshed = true)
@@ -19,7 +34,7 @@ class MusicListCacheTest {
     }
 
     @Test fun failedRequestCanRetryAfterFiveSeconds() {
-        cache.failed(key, now = 10_000)
+        cache.failed(key, now = 10_000, failure)
         assertFalse(cache.canRequest(key, 14_999))
         assertTrue(cache.canRequest(key, 15_000))
     }
@@ -39,7 +54,7 @@ class MusicListCacheTest {
         val searchSnapshot = snapshot().copy(source = MusicSource.SEARCH, query = "jazz")
         cache.put(key, snapshot(), now = 1_000, refreshed = true)
         cache.put(searchKey, searchSnapshot, now = 1_000, refreshed = true)
-        cache.failed(searchKey, now = 1_000)
+        cache.failed(searchKey, now = 1_000, failure)
 
         assertTrue(cache.canRequest(searchKey, 1_001))
         assertEquals(searchSnapshot, cache.snapshot(searchKey))

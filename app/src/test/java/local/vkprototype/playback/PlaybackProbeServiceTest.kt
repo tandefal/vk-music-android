@@ -18,10 +18,10 @@ class PlaybackProbeServiceTest {
 
     @Test fun removedCurrentTrackAdvancesAtRemovedIndexAndCanWrap() {
         val queue = listOf("a", "c")
-        assertEquals("c", adjacent(queue, null, 1, false, false, removedIndex = 1))
-        assertEquals("a", adjacent(queue, null, -1, false, false, removedIndex = 1))
-        assertEquals("a", adjacent(queue, null, 1, true, false, removedIndex = 2))
-        assertNull(adjacent(emptyList(), null, 1, false, false, removedIndex = 0))
+        assertEquals("c", adjacent(queue, null, 1, false, removedIndex = 1))
+        assertEquals("a", adjacent(queue, null, -1, false, removedIndex = 1))
+        assertEquals("a", adjacent(queue, null, 1, true, removedIndex = 2))
+        assertNull(adjacent(emptyList(), null, 1, false, removedIndex = 0))
     }
 
     @Test fun onlyMixQueueIsCappedAtOneHundredRows() {
@@ -29,5 +29,26 @@ class PlaybackProbeServiceTest {
         val added = (95 until 105).map { MusicRow("$it", it, "T$it", "A", "1:00") }
         assertEquals((5 until 105).map { "$it" }, appendQueuePage(MusicSource.MIX, initial, added).map { it.key })
         assertEquals(105, appendQueuePage(MusicSource.CHART, initial, added).size)
+    }
+
+    @Test fun shufflePlaysEveryTrackOnceBeforeANewRound() {
+        val queue = listOf("a", "b", "c")
+        val played = mutableSetOf("a")
+        val round = List(2) { shuffleNext(queue, null, played) { it }!!.also(played::add) }
+        assertEquals(setOf("b", "c"), round.toSet())
+        // All have played: a new round starts, and the current track does not repeat at once.
+        assertNotEquals("c", shuffleNext(queue, "c", played) { it })
+        assertEquals(setOf("c"), played)
+        assertNull(shuffleNext(listOf("a"), "a", mutableSetOf("a")) { it })
+    }
+
+    @Test fun refreshedListKeepsTheLaterPagesOfTheQueue() {
+        fun rows(vararg keys: String) = keys.map { MusicRow(it, 0, it, "A", "1:00") }
+        val old = rows("a", "b", "c", "d", "e")
+        // A track added on top: the queue keeps the pages it loaded after the refreshed first page.
+        assertEquals(listOf("n", "a", "b", "c", "d", "e"), mergeQueue(rows("n", "a", "b"), old).map { it.key })
+        // A moved track is not queued twice.
+        assertEquals(listOf("d", "a", "b", "c", "e"), mergeQueue(rows("d", "a", "b", "c"), old).map { it.key })
+        assertEquals(listOf("x", "y"), mergeQueue(rows("x", "y"), old).map { it.key })
     }
 }
