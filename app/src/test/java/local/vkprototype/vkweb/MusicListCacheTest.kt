@@ -67,13 +67,13 @@ class MusicListCacheTest {
         assertEquals(false, cache.snapshot(key)?.rows?.single()?.saved)
         assertEquals(false, cache.snapshot(searchKey)?.rows?.single()?.saved)
         assertTrue(cache.canRequest(collectionKey, 1_001))
-        assertEquals(false, cache.membership(alias))
+        assertEquals(false, cache.membership(alias, now = 1_000))
 
         cache.changed(key, chartRow, now = 1_000)
 
         assertEquals(true, cache.snapshot(key)?.rows?.single()?.saved)
         assertEquals(true, cache.snapshot(searchKey)?.rows?.single()?.saved)
-        assertEquals(true, cache.membership(alias))
+        assertEquals(true, cache.membership(alias, now = 1_000))
 
         val otherSearchKey = MusicListKey.of(MusicSource.SEARCH, "other")
         cache.put(otherSearchKey, MusicSnapshot(MusicSource.SEARCH, "other", emptyList(), null),
@@ -82,7 +82,36 @@ class MusicListCacheTest {
         assertNull(cache.snapshot(searchKey))
         cache.changed(collectionKey, chartRow, now = 62_000)
 
-        assertEquals(false, cache.membership(alias))
+        assertEquals(false, cache.membership(alias, now = 62_000))
+    }
+
+    @Test fun membershipExpiresOptimisticChangesAndUsesCompleteCollectionOnlyForAbsence() {
+        val collectionKey = MusicListKey.of(MusicSource.COLLECTION)
+        val absent = row.copy(key = "absent", trackId = 99L)
+        cache.put(collectionKey, MusicSnapshot(MusicSource.COLLECTION, "", listOf(row), null),
+            now = 1_000, refreshed = true)
+        assertEquals(false, cache.membership(absent, now = 1_001))
+
+        cache.changed(key, absent, now = 2_000)
+        assertEquals(true, cache.membership(absent, now = 61_999))
+        assertNull(cache.membership(absent, now = 62_000))
+
+        val savedRow = row.copy(trackId = 42L)
+        cache.put(collectionKey, MusicSnapshot(MusicSource.COLLECTION, "", listOf(savedRow), null),
+            now = 62_000, refreshed = true)
+        assertEquals(false, cache.membership(absent, now = 62_001))
+        val alias = absent.copy(key = "result-99", trackId = 42L)
+        assertEquals(true, cache.membership(alias, now = 62_001))
+
+        cache.changed(collectionKey, savedRow, now = 62_100)
+        assertEquals(false, cache.recentChange(alias, now = 62_101))
+        assertNull(cache.recentChange(alias, now = 122_100))
+
+        cache.put(collectionKey, MusicSnapshot(MusicSource.COLLECTION, "", listOf(row), null,
+            nextPage = VkCursor(50, "block-7", "cursor")),
+            now = 63_000, refreshed = true)
+        assertNull(cache.membership(absent, now = 63_001))
+        assertNull(cache.membership(row, now = 123_000))
     }
 
     @Test fun collectionKeepsOwnChangesOverStaleReloadForAMinute() {

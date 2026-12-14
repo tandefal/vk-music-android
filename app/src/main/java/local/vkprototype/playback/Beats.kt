@@ -1,5 +1,11 @@
 package local.vkprototype.playback
 
+import android.content.Context
+import androidx.media3.common.C
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
+
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -88,7 +94,7 @@ internal suspend fun beatTrack(file: File): FloatArray? = withContext(Dispatcher
 }
 
 /** Bass loudness of interleaved 16-bit PCM, [BEAT_RATE] values a second. */
-internal class BassMeter(sampleRate: Int, channels: Int) {
+internal class BassMeter(sampleRate: Int, channels: Int, private val onLevel: ((Float) -> Unit)? = null) {
     private val channels = channels.coerceAtLeast(1)
     // Two one-pole low-passes at 120 Hz keep the kick drum and the bass line and drop most of the voice.
     private val smoothing = 1f - exp(-2f * PI.toFloat() * 120f / sampleRate)
@@ -108,7 +114,8 @@ internal class BassMeter(sampleRate: Int, channels: Int) {
             second += smoothing * (first - second)
             energy += second * second
             if (++filled == window) {
-                levels += sqrt(energy / window)
+                val level = sqrt(energy / window)
+                if (onLevel == null) levels += level else onLevel.invoke(level)
                 energy = 0f
                 filled = 0
             }
@@ -141,3 +148,38 @@ internal fun beats(levels: FloatArray): FloatArray {
 // The 95th percentile, so a few spikes do not shrink everything else.
 private fun loudEnd(values: FloatArray): Float =
     if (values.isEmpty()) 1f else max(values.sortedArray()[values.size * 95 / 100], 1e-4f)
+
+/** Read decoded PCM on the audio thread without downloading a second copy for the mix backdrop. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class StreamBass : TeeAudioProcessor.AudioBufferSink {
+    private var meter: BassMeter? = null
+    private var samples = ShortArray(0)
+    private var peak = 0.001f
+    private var average = 0f
+    @Volatile private var pulse = 0f
+
+    fun renderers(context: Context) = object : DefaultRenderersFactory(context) {
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
+            DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(TeeAudioProcessor(this@StreamBass))).build()
+    }
+
+    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+        pulse = 0f
+        meter = if (encoding != C.ENCODING_PCM_16BIT) null else BassMeter(sampleRateHz, channelCount) { level ->
+            peak = max(0.001f, max(peak * 0.996f, level))
+            pulse = max(0.3f * level, level - average) / peak
+            average += (level - average) / 15f
+        }
+    }
+
+    override fun handleBuffer(buffer: java.nio.ByteBuffer) {
+        val active = meter ?: return
+        val pcm = buffer.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
+        val count = pcm.remaining()
+        if (samples.size < count) samples = ShortArray(count)
+        pcm.get(samples, 0, count)
+        active.add(samples, count)
+    }
+
+    fun pulse(): Float = pulse
+}

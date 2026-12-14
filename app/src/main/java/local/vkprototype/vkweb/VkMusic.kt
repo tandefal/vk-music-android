@@ -38,7 +38,7 @@ internal data class MusicSnapshot(
     val query: String,
     val rows: List<MusicRow>,
     val player: OnlinePlayer?,
-    val nextOffset: Int? = null,
+    val nextPage: VkCursor? = null,
 )
 
 internal fun parseMusicSnapshot(json: JSONObject): MusicSnapshot {

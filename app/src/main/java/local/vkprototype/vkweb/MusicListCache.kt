@@ -1,5 +1,6 @@
 package local.vkprototype.vkweb
 
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 
 internal data class MusicListKey(val source: MusicSource, val query: String = "") {
@@ -16,26 +17,36 @@ internal data class MusicListKey(val source: MusicSource, val query: String = ""
 internal val MusicSnapshot.listKey: MusicListKey?
     get() = source?.let { MusicListKey.of(it, query) }
 
+internal fun MusicRow.sameRecording(other: MusicRow): Boolean =
+    key == other.key || trackId != null && trackId == other.trackId
+
 internal class MusicListCache {
     private data class Entry(val snapshot: MusicSnapshot, val expiresAt: Long)
     private data class Change(val row: MusicRow, val added: Boolean, val until: Long)
 
     private val entries = mutableStateMapOf<MusicListKey, Entry>()
     private val retryAt = mutableMapOf<MusicListKey, Long>()
-    private val membership = mutableStateMapOf<String, Boolean>()
     // VK can return the old collection right after an add or remove, so the app's own changes stay on top for a minute.
-    private val changes = mutableListOf<Change>()
+    private val changes = mutableStateListOf<Change>()
 
-    fun membership(row: MusicRow): Boolean? = row.trackId?.let { membership["track:$it"] } ?: membership[row.key]
+    fun recentChange(row: MusicRow, now: Long): Boolean? =
+        changes.firstOrNull { it.until > now && it.row.sameRecording(row) }?.added
 
-    private fun sameRecording(first: MusicRow, second: MusicRow): Boolean =
-        first.key == second.key || first.trackId != null && first.trackId == second.trackId
+    fun membership(row: MusicRow, now: Long): Boolean? {
+        recentChange(row, now)?.let { return it }
+        val collection = entries[MusicListKey.of(MusicSource.COLLECTION)] ?: return null
+        if (collection.expiresAt <= now) return null
+        val snapshot = collection.snapshot
+        if (snapshot.rows.any { it.sameRecording(row) }) return true
+        // Absence from a partial collection says nothing about the remaining pages.
+        return if (snapshot.nextPage == null && snapshot.rows.size < 1_000) false else null
+    }
 
     fun snapshot(key: MusicListKey): MusicSnapshot? = entries[key]?.snapshot
 
     /** The row holding the same recording in the loaded part of My Music; VK can keep a saved copy under its own id. */
     fun collectionRow(row: MusicRow): MusicRow? =
-        snapshot(MusicListKey.of(MusicSource.COLLECTION))?.rows?.firstOrNull { sameRecording(it, row) }
+        snapshot(MusicListKey.of(MusicSource.COLLECTION))?.rows?.firstOrNull { it.sameRecording(row) }
 
     fun canRequest(key: MusicListKey, now: Long): Boolean =
         now >= (entries[key]?.expiresAt ?: 0) && canRetry(key, now)
@@ -74,10 +85,8 @@ internal class MusicListCache {
 
     fun changed(key: MusicListKey, row: MusicRow, now: Long) {
         val added = key.source != MusicSource.COLLECTION
-        changes.removeAll { sameRecording(it.row, row) }
+        changes.removeAll { it.until <= now || it.row.sameRecording(row) }
         changes += Change(row.copy(saved = added), added, now + 60_000)
-        membership[row.key] = added
-        row.trackId?.let { membership["track:$it"] = added }
         val collection = MusicListKey.of(MusicSource.COLLECTION)
         retryAt.remove(collection)
         entries[collection]?.let { entries[collection] = it.copy(expiresAt = 0) }
@@ -85,8 +94,7 @@ internal class MusicListCache {
             val rows = if (entryKey.source == MusicSource.COLLECTION) withChanges(entry.snapshot.rows, now) else {
                 val matchKeyOnly = !row.key.startsWith("result-")
                 entry.snapshot.rows.map {
-                    if (sameRecording(it, row) && (matchKeyOnly || entryKey == key && it.title == row.title && it.artist == row.artist)) {
-                        membership[it.key] = added
+                    if (it.sameRecording(row) && (matchKeyOnly || entryKey == key && it.title == row.title && it.artist == row.artist)) {
                         it.copy(saved = added)
                     } else it
                 }
@@ -98,15 +106,14 @@ internal class MusicListCache {
     /** Removed tracks stay hidden and added ones stay on top until VK has had a minute to catch up. */
     private fun withChanges(rows: List<MusicRow>, now: Long): List<MusicRow> {
         changes.removeAll { it.until <= now }
-        val kept = rows.filterNot { row -> changes.any { !it.added && sameRecording(it.row, row) } }
-        val added = changes.filter { change -> change.added && kept.none { sameRecording(change.row, it) } }
+        val kept = rows.filterNot { row -> changes.any { !it.added && it.row.sameRecording(row) } }
+        val added = changes.filter { change -> change.added && kept.none { change.row.sameRecording(it) } }
         return added.asReversed().map { it.row } + kept
     }
 
     fun clear() {
         entries.clear()
         retryAt.clear()
-        membership.clear()
         changes.clear()
     }
 }

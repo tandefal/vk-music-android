@@ -68,6 +68,7 @@ internal fun MixScreen(
     audio: File?,
     localCover: File?,
     position: () -> Int,
+    streamPulse: () -> Float,
     collection: PlayerAction,
     onPlay: () -> Unit,
     onOpenPlayer: () -> Unit,
@@ -80,7 +81,7 @@ internal fun MixScreen(
         value = audio?.let { beatTrack(it) }
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        MixBackdrop(playing, animate, beats, position, Modifier.matchParentSize())
+        MixBackdrop(playing, animate, beats, position, streamPulse, Modifier.matchParentSize())
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -144,7 +145,7 @@ private fun MixTrack(track: MusicRow, localCover: File?, collection: PlayerActio
 }
 
 @Composable
-private fun MixBackdrop(playing: Boolean, animate: Boolean, beats: FloatArray?, position: () -> Int, modifier: Modifier) {
+private fun MixBackdrop(playing: Boolean, animate: Boolean, beats: FloatArray?, position: () -> Int, streamPulse: () -> Float, modifier: Modifier) {
     val context = LocalContext.current
     // The lights stand still when Android animations are switched off.
     val motion = remember(context) {
@@ -153,6 +154,7 @@ private fun MixBackdrop(playing: Boolean, animate: Boolean, beats: FloatArray?, 
     val speed by animateFloatAsState(if (playing) 1f else 0.25f, tween(1_200), label = "mix-speed")
     val hits by rememberUpdatedState(beats.takeIf { playing })
     val now by rememberUpdatedState(position)
+    val live by rememberUpdatedState(streamPulse)
     var time by remember { mutableFloatStateOf(0f) }
     var pulse by remember { mutableFloatStateOf(0f) }
     if (motion && animate) {
@@ -162,7 +164,7 @@ private fun MixBackdrop(playing: Boolean, animate: Boolean, beats: FloatArray?, 
                 val step = if (last == 0L) 0f else (frame - last) / 1_000_000_000f
                 last = frame
                 // A hit flares at once and fades within a quarter of a second, and the lights rush along with it.
-                pulse = max(hits?.getOrNull(now() * BEAT_RATE / 1_000) ?: 0f, pulse - step * 4f)
+                pulse = max(hits?.getOrNull(now() * BEAT_RATE / 1_000) ?: (if (speed > 0f) live() else 0f), pulse - step * 4f)
                 time += step * speed * (1f + 2f * pulse)
             }
         }

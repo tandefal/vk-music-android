@@ -241,9 +241,18 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
     }
 
+    fun clearSearch() {
+        if (section != Section.SEARCH) return
+        focus.clearFocus()
+        session?.cancelSearch()
+        draft = ""
+        query = ""
+    }
+
     fun select(next: MusicSource, refresh: Boolean = false) {
         // Navigating now would drop the collection change VK is still confirming.
         if (session?.trackActionPending == true) return
+        if (next != MusicSource.SEARCH) clearSearch()
         favoritesSelected = false
         source = next
         notice = null
@@ -288,7 +297,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     fun changeCollection(from: MusicSource, listQuery: String, track: MusicRow) {
         notice = null
         session?.changeCollection(from, listQuery, track) { success ->
-            if (!success) notice = if (from == MusicSource.COLLECTION) "VK не подтвердил удаление трека"
+            if (success) owner?.collectionChanged(track, added = from != MusicSource.COLLECTION)
+            else notice = if (from == MusicSource.COLLECTION) "VK не подтвердил удаление трека"
             else "VK не подтвердил добавление трека"
         }
     }
@@ -353,7 +363,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
 
     // Keeps the last track on screen while the mini and full players animate out.
     var lastPlayer by remember { mutableStateOf<OnlinePlayer?>(null) }
-    LaunchedEffect(player) { if (player != null) lastPlayer = player }
+    LaunchedEffect(player, owner?.online, owner) {
+        if (player != null) lastPlayer = player
+        else if (owner != null && owner.online == null) showPlayer = false
+    }
     val shownPlayer = player ?: lastPlayer
 
     val downloadsSize by produceState<Long?>(null, favorites) {
@@ -363,6 +376,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
     val downloads = downloadsSummary(context, favorites.size, downloadsSize)
     val savedKeys = remember(favorites) { favorites.mapTo(mutableSetOf()) { it.key } }
+    val savedIds = remember(favorites) { favorites.mapNotNullTo(mutableSetOf()) { it.trackId } }
     val actionPending = session?.trackActionPending == true
     val searching = section == Section.SEARCH && !settingsOpen && query.isNotBlank() &&
         session?.isLoadingList(MusicSource.SEARCH, query) == true
@@ -374,7 +388,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         session?.listSnapshot(playing.source, playing.query)?.rows?.firstOrNull { it.key == playing.row.key }
             ?: playing.row
     }
-    val currentSaved = localTrack ?: currentRow?.let { row -> favorites.firstOrNull { it.key == row.key } }
+    val currentSaved = localTrack ?: currentRow?.let { row -> favorites.firstOrNull { it.matches(row) } }
     val listSource = playingOnline?.source
     val mixCurrent = listSource == MusicSource.MIX
     // The main screen shows the playing mix track itself, so the mini player steps aside there.
@@ -467,7 +481,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                         maxLines = 1)
                                 }
                                 if (!settingsOpen) {
-                                    IconButton(onClick = { settingsOpen = true }) { Icon(AppIcons.Settings, "Настройки") }
+                                    IconButton(onClick = {
+                                        clearSearch()
+                                        settingsOpen = true
+                                    }) { Icon(AppIcons.Settings, "Настройки") }
                                 }
                             }
                             AnimatedVisibility(section == Section.SEARCH && !settingsOpen) {
@@ -480,8 +497,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                         IconButton(onClick = { search() }, enabled = draft.isNotBlank()) { Icon(AppIcons.Search, "Найти") }
                                     },
                                     trailingIcon = {
-                                        if (draft.isNotEmpty()) {
-                                            IconButton(onClick = { draft = "" }) { Icon(AppIcons.Close, "Очистить") }
+                                        if (draft.isNotEmpty() || query.isNotEmpty()) {
+                                            IconButton(onClick = { clearSearch() }) { Icon(AppIcons.Close, "Очистить") }
                                         }
                                     },
                                     shape = CircleShape,
@@ -508,6 +525,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                             val release = availableRelease
                                             val progress = downloadProgress
                                             SettingsScreen(
+                                                diagnostic = { session?.diagnose() },
                                                 theme = theme,
                                                 onTheme = { savePreference(themeKey, it) },
                                                 equalizer = owner?.equalizer ?: EqualizerSettings(),
@@ -592,6 +610,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     audio = nativePlayer?.track?.audio?.takeIf { mixCurrent },
                                                     localCover = nativePlayer?.track?.cover,
                                                     position = { nativePlayer?.position() ?: 0 },
+                                                    streamPulse = { nativePlayer?.streamPulse() ?: 0f },
                                                     collection = playerActions.first(),
                                                     onPlay = {
                                                         notice = null
@@ -610,7 +629,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 listSnapshot != null && listSnapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(target) {
                                                     MusicList(
                                                         list, listSnapshot.rows, listSnapshot.query, player,
-                                                        currentKey, actionPending, savedKeys, owner?.saving,
+                                                        currentKey, actionPending, savedKeys, savedIds, owner?.saving,
                                                         hasMore = session.hasMore(list),
                                                         loadMore = { session.loadMore(list, listSnapshot.query) },
                                                         onRowClick = { row, current ->
@@ -650,7 +669,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                             )
                                                         }
                                                         if (list != MusicSource.SEARCH) {
-                                                            val saved = favorites.firstOrNull { it.key == row.key }
+                                                            val saved = favorites.firstOrNull { it.matches(row) }
                                                             if (saved != null) {
                                                                 DropdownMenuItem(
                                                                     text = { Text("Удалить с телефона") },
@@ -723,6 +742,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                         onClick = {
                                             settingsOpen = false
                                             if (item == Section.DOWNLOADS) {
+                                                clearSearch()
                                                 favoritesSelected = true
                                                 notice = null
                                             } else item.source?.let { select(it) }
@@ -733,7 +753,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 scaleY = scale
                                             })
                                         },
-                                        label = { Text(item.title, maxLines = 1) },
+                                        label = {
+                                            Text(item.title, maxLines = if (item == Section.COLLECTION) 2 else 1,
+                                                textAlign = TextAlign.Center)
+                                        },
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = MaterialTheme.colorScheme.primary,
                                             selectedTextColor = MaterialTheme.colorScheme.primary,

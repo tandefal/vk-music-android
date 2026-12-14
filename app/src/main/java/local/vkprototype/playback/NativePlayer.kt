@@ -1,14 +1,20 @@
 package local.vkprototype.playback
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.media.MediaPlayer
 import android.media.audiofx.Equalizer
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import local.vkprototype.vkweb.MusicRow
+import local.vkprototype.vkweb.VkStream
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,30 +22,24 @@ import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
-import java.io.IOException
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class NativePlayer(
     private val context: Context,
     private val move: (delta: Int, wrap: Boolean, shuffle: Boolean) -> Boolean,
+    private val onFailure: () -> Unit,
     private val equalizerSettings: () -> EqualizerSettings,
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private val audio = context.getSystemService(AudioManager::class.java)
-    private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes)
-        .setWillPauseWhenDucked(true).setOnAudioFocusChangeListener { change ->
-            if (change < 0 && engine?.isPlaying == true) pause()
-        }.build()
-    private var engine: MediaPlayer? = null
+    private var engine: ExoPlayer? = null
+    private var title = ""
+    private var artist = ""
     private var equalizer: Equalizer? = null
+    val isPlaying: Boolean get() = engine?.isPlaying == true
     private var ready = false
-    private var temporary = false
-    private var wantPlayback = false
     private var coverUrl: String? = null
-    private var hasFocus = false
     private var shuffle = false
     private var repeat = false
     var track by mutableStateOf<OfflineTrack?>(null)
@@ -56,67 +56,94 @@ internal class NativePlayer(
         }
     }
 
-    fun play(
-        item: OfflineTrack,
-        temporary: Boolean = false,
-        coverUrl: String? = null,
-        start: Boolean = true,
-        expectedDuration: Long? = null,
+    fun play(item: OfflineTrack, coverUrl: String? = null, start: Boolean = true) =
+        prepare(item.title, item.artist, item, null, coverUrl, start)
+
+    fun stream(row: MusicRow, source: VkStream, start: Boolean, mix: Boolean) =
+        prepare(row.title, row.artist, null, source, row.cover, start, mix)
+
+    private var bass: StreamBass? = null
+    fun streamPulse(): Float = bass?.pulse() ?: 0f
+
+    private fun prepare(
+        title: String, artist: String, file: OfflineTrack?, stream: VkStream?,
+        coverUrl: String?, start: Boolean, mix: Boolean = false,
     ) {
         releaseEngine()
         error = null
-        this.temporary = temporary
+        this.title = title
+        this.artist = artist
         this.coverUrl = coverUrl
-        wantPlayback = start
-        track = item
-        refresh()
-        val player = MediaPlayer()
-        engine = player
-        refreshEqualizer()
+        track = file
         try {
-            player.setAudioAttributes(attributes)
-            player.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
-            player.setOnPreparedListener {
-                if (engine === it) {
-                    if (expectedDuration != null && kotlin.math.abs(it.duration - expectedDuration) > 2_000) {
-                        fail()
-                        return@setOnPreparedListener
+            val builder = ExoPlayer.Builder(context)
+            if (mix) {
+                val meter = StreamBass()
+                bass = meter
+                builder.setRenderersFactory(meter.renderers(context))
+            }
+            val uri = if (stream == null) Uri.fromFile(requireNotNull(file).audio) else {
+                val http = DefaultHttpDataSource.Factory().setUserAgent(stream.userAgent)
+                builder.setMediaSourceFactory(DefaultMediaSourceFactory(http))
+                Uri.parse(stream.uri.toString())
+            }
+            val player = builder.build()
+            engine = player
+            player.setAudioAttributes(AudioAttributes.DEFAULT, true)
+            player.setWakeMode(if (stream == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
+            refreshEqualizer()
+            player.setHandleAudioBecomingNoisy(true)
+            player.repeatMode = repeatMode()
+            player.addListener(object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (engine !== player) return
+                    equalizer?.release()
+                    equalizer = null
+                    refreshEqualizer()
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (engine !== player) return
+                    if (playbackState == Player.STATE_READY) {
+                        if (stream != null && kotlin.math.abs(player.duration - stream.duration) > 2_000) {
+                            fail()
+                            return
+                        }
+                        ready = true
                     }
-                    ready = true
-                    it.isLooping = repeat
-                    if (wantPlayback) resume()
-                    refresh()
+                    if (playbackState == Player.STATE_ENDED && !move(1, false, shuffle)) player.pause()
                 }
-            }
-            player.setOnSeekCompleteListener { if (engine === it) refresh() }
-            player.setOnCompletionListener {
-                if (engine === it && !move(1, false, shuffle)) {
-                    pause()
-                    refresh()
+
+                override fun onEvents(player: Player, events: Player.Events) {
+                    if (engine !== player) return
+                    handler.removeCallbacks(update)
+                    update.run()
                 }
-            }
-            player.setOnErrorListener { failed, _, _ ->
-                if (engine === failed) fail()
-                true
-            }
-            player.setDataSource(item.audio.path)
-            player.prepareAsync()
-        } catch (_: IOException) {
-            fail()
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (engine === player) fail()
+                }
+            })
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.playWhenReady = start
+            player.prepare()
+            refresh()
         } catch (_: RuntimeException) {
             fail()
         }
     }
 
+    private fun repeatMode() = if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+
     fun command(command: VkPlayerCommand, percent: Int) {
         when (command) {
             VkPlayerCommand.PLAY, VkPlayerCommand.PLAY_FIRST -> resume()
-            VkPlayerCommand.TOGGLE_PLAYBACK -> if (engine?.isPlaying == true) pause() else resume()
-            VkPlayerCommand.PAUSE -> pause()
+            VkPlayerCommand.TOGGLE_PLAYBACK -> if (engine?.playWhenReady == true) engine?.pause() else resume()
+            VkPlayerCommand.PAUSE -> engine?.pause()
             VkPlayerCommand.PREVIOUS -> move(-1, true, shuffle)
             VkPlayerCommand.NEXT -> move(1, true, shuffle)
             VkPlayerCommand.SEEK -> engine?.takeIf { ready }?.let {
-                it.seekTo(it.duration.toLong() * percent.coerceIn(0, 100) / 100, MediaPlayer.SEEK_CLOSEST)
+                it.seekTo(it.duration * percent.coerceIn(0, 100) / 100)
             }
         }
     }
@@ -124,17 +151,16 @@ internal class NativePlayer(
     fun mode(repeatMode: Boolean) {
         if (repeatMode) {
             repeat = !repeat
-            if (ready) engine?.isLooping = repeat
+            engine?.repeatMode = repeatMode()
         } else shuffle = !shuffle
         refresh()
     }
 
     /** Where playback is now, in milliseconds, for visuals that follow the music; 0 before the track is ready. */
-    fun position(): Int = engine?.takeIf { ready }?.currentPosition ?: 0
+    fun position(): Int = engine?.takeIf { ready }?.currentPosition?.toInt() ?: 0
 
     fun stop() {
         releaseEngine()
-        abandonFocus()
         track = null
         state = null
         error = null
@@ -142,6 +168,7 @@ internal class NativePlayer(
 
     fun refreshEqualizer() {
         val player = engine ?: return
+        if (player.audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
         val settings = equalizerSettings()
         if (!settings.enabled && equalizer == null) return
         try {
@@ -159,50 +186,32 @@ internal class NativePlayer(
         ready = false
         equalizer?.release()
         equalizer = null
-        engine?.release()
+        val old = engine
         engine = null
-        if (temporary) track?.audio?.delete()
-        temporary = false
+        old?.release()
+        bass = null
     }
 
     private fun resume() {
-        wantPlayback = true
-        val player = engine?.takeIf { ready } ?: return
-        if (!hasFocus) {
-            hasFocus = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            if (!hasFocus) return
-        }
-        player.start()
-        handler.removeCallbacks(update)
-        update.run()
-    }
-
-    private fun pause() {
-        wantPlayback = false
-        engine?.takeIf { ready && it.isPlaying }?.pause()
-        abandonFocus()
-        handler.removeCallbacks(update)
-        refresh()
-    }
-
-    private fun abandonFocus() {
-        if (hasFocus) audio.abandonAudioFocusRequest(focus)
-        hasFocus = false
+        val player = engine ?: return
+        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+        player.play()
     }
 
     private fun fail() {
         stop()
-        error = "Не удалось воспроизвести сохранённый трек"
+        onFailure()
+        error = "Не удалось воспроизвести трек"
     }
 
     private fun refresh() {
-        val item = track ?: return
+        if (engine == null) return
         val player = engine?.takeIf { ready }
-        val duration = player?.duration?.coerceAtLeast(0) ?: 0
-        val position = player?.currentPosition?.coerceIn(0, duration) ?: 0
+        val duration = player?.duration?.toInt()?.coerceAtLeast(0) ?: 0
+        val position = player?.currentPosition?.toInt()?.coerceIn(0, duration) ?: 0
         val fraction = if (duration > 0) position.toFloat() / duration else null
-        state = OnlinePlayer(item.title, item.artist, fraction, if (fraction != null) 1f else null,
-            time(position), "−${time(duration - position)}", duration > 0, player?.isPlaying == true,
+        state = OnlinePlayer(title, artist, fraction, player?.bufferedPercentage?.div(100f),
+            time(position), "−${time(duration - position)}", duration > 0, engine?.playWhenReady == true && engine?.playbackState != Player.STATE_ENDED,
             false, coverUrl, shuffle, repeat, duration.toLong().takeIf { it > 0 }, position.toLong().takeIf { duration > 0 })
     }
 

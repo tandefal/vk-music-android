@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -41,6 +42,7 @@ internal fun downloadsSummary(context: Context, count: Int, bytes: Long?): Strin
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun SettingsScreen(
+    diagnostic: suspend () -> String?,
     theme: String,
     onTheme: (String) -> Unit,
     equalizer: EqualizerSettings,
@@ -60,6 +62,15 @@ internal fun SettingsScreen(
     onUpdate: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        if (BuildConfig.DEBUG) {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val status = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("Запустить") }
+            SettingsSection("Тестирование")
+            SettingRow(AppIcons.Refresh, "Проверка музыки", status.value, Modifier.clickable(enabled = status.value != "Проверка…") {
+                status.value = "Проверка…"
+                scope.launch { status.value = diagnostic() ?: "Нет сессии" }
+            })
+        }
         SettingsSection("Внешний вид")
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
             THEMES.forEachIndexed { index, option ->

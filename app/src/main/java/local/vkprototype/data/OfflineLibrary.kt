@@ -11,21 +11,29 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 
-internal data class OfflineTrack(val key: String, val title: String, val artist: String, val audio: File) {
+internal data class OfflineTrack(val key: String, val title: String, val artist: String, val audio: File, val trackId: Long? = null) {
+    fun matches(row: MusicRow) = key == row.key || trackId != null && trackId == row.trackId
+
     val cover: File? get() = File(audio.parentFile, "cover").takeIf(File::isFile)
 }
 
-internal class OfflineLibrary(context: Context) {
-    private val folder = File(context.noBackupFilesDir, "music")
+internal class OfflineLibrary(private val folder: File) {
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "music"))
 
-    suspend fun read(): List<OfflineTrack> = withContext(Dispatchers.IO) {
-        folder.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith('.') }
+    suspend fun readAtStartup(): List<OfflineTrack> = withContext(Dispatchers.IO) {
+        val files = folder.listFiles().orEmpty()
+        // A killed process may leave an uncommitted save or a partially removed track.
+        val pending = Regex("""\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}""")
+        files.filter { it.isDirectory && pending.matches(it.name) && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+            .forEach { it.deleteRecursively() }
+        files.filter { it.isDirectory && !it.name.startsWith('.') }
             .sortedByDescending(File::lastModified).mapNotNull { entry ->
                 runCatching {
                     val audio = File(entry, "track.m4a")
                     val metadata = JSONObject(File(entry, "track.json").readText())
                     if (audio.length() > 0) OfflineTrack(metadata.getString("key"), metadata.getString("title"),
-                        metadata.getString("artist"), audio) else null
+                        metadata.getString("artist"), audio,
+                        metadata.optLong("trackId").takeIf { it > 0 }) else null
                 }.getOrNull()
             }
     }
@@ -53,10 +61,10 @@ internal class OfflineLibrary(context: Context) {
                 } finally {
                     metadata.release()
                 }
-                File(pending, "track.json").writeText(JSONObject().put("key", row.key)
+                File(pending, "track.json").writeText(JSONObject().put("key", row.key).put("trackId", row.trackId)
                     .put("title", row.title).put("artist", row.artist).toString())
                 if (!pending.renameTo(completed)) throw IOException("Could not commit track")
-                OfflineTrack(row.key, row.title, row.artist, File(completed, "track.m4a"))
+                OfflineTrack(row.key, row.title, row.artist, File(completed, "track.m4a"), row.trackId)
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { pending.deleteRecursively() }

@@ -16,14 +16,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 
 internal suspend fun downloadVkTrack(track: JSONObject, row: MusicRow, audio: File, cover: File?, userAgent: String): Long {
-    val streams = track.getJSONArray("audio_streams")
-    val manifest = (0 until streams.length()).firstNotNullOfOrNull { index ->
-        streams.optJSONObject(index)?.takeIf { it.optString("type") == "dash" }
-            ?.optString("url")?.let { offlineUrl(it, audioHosts) }
-    } ?: throw IOException("VK audio source is unavailable")
-    val (source, duration) = withContext(Dispatchers.IO) {
-        readManifest(manifest, track.getLong("duration"), userAgent)
-    }
+    val (source, duration) = resolveSource(track, userAgent)
     downloadFile(source, audio, "audio/mp4", 100_000_000, userAgent)
     if (cover != null) downloadVkCover(row, cover, userAgent)
     return duration
@@ -156,5 +149,18 @@ private suspend fun downloadFile(uri: URI, target: File, contentType: String, li
         }
     } finally {
         connection.disconnect()
+    }
+}
+
+internal class VkStream(val uri: URI, val duration: Long, val userAgent: String)
+
+internal suspend fun resolveSource(track: JSONObject, userAgent: String): Pair<URI, Long> {
+    val streams = track.getJSONArray("audio_streams")
+    val manifest = (0 until streams.length()).firstNotNullOfOrNull { index ->
+        streams.optJSONObject(index)?.takeIf { it.optString("type") == "dash" }
+            ?.optString("url")?.let { offlineUrl(it, audioHosts) }
+    } ?: throw IOException("VK audio source is unavailable")
+    return withContext(Dispatchers.IO) {
+        readManifest(manifest, track.getLong("duration"), userAgent)
     }
 }

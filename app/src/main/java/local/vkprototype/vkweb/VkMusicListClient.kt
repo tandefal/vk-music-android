@@ -12,12 +12,16 @@ internal class VkListLoginRequired : IOException()
 
 internal class VkApiError(val code: Int) : IOException("VK rejected the music request ($code)")
 
-internal data class VkListPage(val rows: List<MusicRow>, val nextOffset: Int? = null)
+internal class VkCursor(val offset: Int, val block: String? = null, val from: String? = null)
+
+internal data class VkListPage(val rows: List<MusicRow>, val nextPage: VkCursor? = null)
 
 internal class VkMusicListClient {
+    @Volatile private var libraryId: String? = null
     @Volatile private var accessToken: String? = null
 
-    fun load(key: MusicListKey, offset: Int, cookie: String?, userAgent: String): VkListPage {
+    fun load(key: MusicListKey, cursor: VkCursor?, cookie: String?, userAgent: String): VkListPage {
+        val offset = cursor?.offset ?: 0
         return withToken(cookie, userAgent) { token ->
             fun api(method: String, vararg params: Pair<String, String>): JSONObject =
                 call(method, params.toMap(), token, userAgent)
@@ -30,27 +34,29 @@ internal class VkMusicListClient {
                     val response = post("$apiOrigin/method/audio.getStreamMixAudios?$apiQuery", params, userAgent)
                     checkApiError(response)
                     val rows = parseVkAudioRows(response.getJSONArray("response"), offset)
-                    VkListPage(rows, (offset + rows.size).takeIf { rows.isNotEmpty() })
+                    VkListPage(rows, VkCursor(offset + rows.size).takeIf { rows.isNotEmpty() })
                 }
                 MusicSource.COLLECTION -> {
-                    val response = api("audio.get", "count" to "50", "offset" to offset.toString())
-                    val items = response.getJSONArray("items")
-                    val next = offset + items.length()
-                    VkListPage(parseVkAudioRows(items, offset),
-                        next.takeIf { items.length() > 0 && it < response.getInt("count") && it < 1_000 })
+                    if (cursor?.block != null && cursor.from != null) {
+                        val response = api("catalog.getBlockItems", "block_id" to cursor.block, "start_from" to cursor.from)
+                        parseLibraryPage(response, response.getJSONObject("block"), cursor)
+                    } else {
+                        val sectionId = libraryId ?: librarySectionId(api("catalog.getAudio", "need_blocks" to "0"))
+                        val response = api("catalog.getSection", "section_id" to sectionId)
+                        libraryId = sectionId
+                        val blocks = response.getJSONObject("section").getJSONArray("blocks")
+                        val block = (0 until blocks.length()).firstNotNullOfOrNull { index ->
+                            blocks.optJSONObject(index)?.takeIf { it.has("audios_ids") }
+                        }
+                        if (block == null && (response.optJSONArray("audios")?.length() ?: 0) == 0) VkListPage(emptyList())
+                        else parseLibraryPage(response, block ?: throw IOException("Missing library block"), null)
+                    }
                 }
                 MusicSource.CHART -> {
-                    val ids = api("audio.getIdsBySource", "source" to "playlist",
-                        "entity_id" to CHART_PATH.substringAfterLast('/'), "ref" to "").getJSONArray("audios")
-                    val keys = (0 until ids.length().coerceAtMost(100)).mapNotNull { index ->
-                        ids.optJSONObject(index)?.optString("audio_id")?.takeIf(audioKey::matches)
-                    }
-                    if (keys.isEmpty()) return@withToken VkListPage(emptyList())
-                    val response = post("$apiOrigin/method/audio.getById?$apiQuery",
-                        mapOf("audios" to keys.joinToString(","), "access_token" to token), userAgent)
-                    checkApiError(response)
-                    val rows = parseVkAudioRows(response.getJSONArray("response"), 0).associateBy { it.key }
-                    VkListPage(orderVkChartRows(keys, rows))
+                    val (owner, playlist, access) = CHART_PATH.substringAfterLast('/').split('_')
+                    val response = api("audio.get", "owner_id" to owner, "playlist_id" to playlist,
+                        "access_key" to access, "count" to "100")
+                    VkListPage(parseVkAudioRows(response.getJSONArray("items"), 0))
                 }
                 MusicSource.SEARCH -> {
                     val response = api("catalog.getAudioSearch", "query" to key.query,
@@ -59,6 +65,13 @@ internal class VkMusicListClient {
                 }
             }
         }
+    }
+
+    private fun librarySectionId(response: JSONObject): String {
+        val sections = response.getJSONObject("catalog").getJSONArray("sections")
+        return (0 until sections.length()).firstNotNullOfOrNull { index ->
+            sections.optJSONObject(index)?.takeIf { librarySection.containsMatchIn(it.optString("url")) }?.getString("id")
+        } ?: throw IOException("Missing VK library")
     }
 
     fun mixSettings(cookie: String?, userAgent: String): MixSettings = withToken(cookie, userAgent) { token ->
@@ -91,6 +104,7 @@ internal class VkMusicListClient {
         return try {
             attempt()
         } catch (_: VkListTokenExpired) {
+            libraryId = null
             accessToken = null
             try {
                 attempt()
@@ -127,7 +141,7 @@ internal class VkMusicListClient {
             connection.requestMethod = "POST"
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 5_000
-            connection.readTimeout = 7_000
+            connection.readTimeout = 25_000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             connection.setRequestProperty("Origin", "https://m.vk.ru")
@@ -166,15 +180,27 @@ internal class VkMusicListClient {
         private const val mixBatch = 20
         private val trackKey = Regex("-?\\d+_\\d+")
         private val accessKey = Regex("[a-zA-Z0-9]{1,100}")
-        private val audioKey = Regex("-?\\d+_\\d+(?:_[a-zA-Z0-9]+)?")
+        private val librarySection = Regex("[?&]section=my(?:&|$)")
     }
 }
 
 private class VkListTokenExpired : IOException()
 
-internal fun orderVkChartRows(keys: List<String>, rows: Map<String, MusicRow>): List<MusicRow> =
+internal fun parseLibraryPage(response: JSONObject, block: JSONObject, cursor: VkCursor?): VkListPage {
+    val offset = cursor?.offset ?: 0
+    val ids = block.getJSONArray("audios_ids")
+    val rows = parseVkAudioRows(response.optJSONArray("audios") ?: JSONArray(), 0).associateBy { it.key }
+    val ordered = orderVkLibraryRows(List(ids.length()) { ids.getString(it) }, rows, offset)
+    val from = (block.opt("next_from") as? String)?.takeIf { it.isNotBlank() && it != cursor?.from }
+    val next = offset + ids.length()
+    val continuation = if (from != null && ids.length() > 0 && next < 1_000)
+        VkCursor(next, cursor?.block ?: block.getString("id"), from) else null
+    return VkListPage(ordered.take(1_000 - offset), continuation)
+}
+
+internal fun orderVkLibraryRows(keys: List<String>, rows: Map<String, MusicRow>, offset: Int = 0): List<MusicRow> =
     keys.mapNotNull { rows[it.split('_', limit = 3).take(2).joinToString("_")] }
-        .mapIndexed { index, row -> row.copy(index = index) }
+        .mapIndexed { index, row -> row.copy(index = index + offset) }
 
 internal fun parseVkAudioRows(items: JSONArray, offset: Int): List<MusicRow> = buildList {
     for (index in 0 until items.length().coerceAtMost(1_000)) {

@@ -185,6 +185,7 @@ internal fun MusicList(
     currentKey: String?,
     actionPending: Boolean,
     savedKeys: Set<String>,
+    savedIds: Set<Long>,
     savingKey: String?,
     hasMore: Boolean,
     loadMore: () -> Unit,
@@ -201,7 +202,7 @@ internal fun MusicList(
                 modifier = Modifier.animateItem(),
                 number = if (source == MusicSource.CHART) index + 1 else null,
                 duration = row.duration,
-                saved = row.key in savedKeys,
+                saved = row.key in savedKeys || row.trackId in savedIds,
                 saving = savingKey == row.key,
                 enabled = !actionPending,
             ) { close -> menu(this, row, close) }

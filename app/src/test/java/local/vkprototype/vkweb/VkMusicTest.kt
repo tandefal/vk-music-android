@@ -5,17 +5,49 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VkMusicTest {
-    @Test fun ordersChartRowsBySuffixedIdsWhenApiResultsAreOutOfOrder() {
+    @Test fun ordersLibraryRowsBySuffixedIdsWhenApiResultsAreOutOfOrder() {
         val first = MusicRow("7_11", 0, "First", "Artist", "1:00")
         val second = MusicRow("8_22", 1, "Second", "Artist", "2:00")
 
-        val ordered = orderVkChartRows(
+        val ordered = orderVkLibraryRows(
             listOf("8_22_AccessKey9", "7_11_xYz123", "9_33_missing"),
             mapOf(first.key to first, second.key to second),
         )
 
         assertEquals(listOf("8_22", "7_11"), ordered.map { it.key })
         assertEquals(listOf(0, 1), ordered.map { it.index })
+    }
+
+    @Test fun parsesLibraryPageInBlockOrderAndBuildsContinuationCursor() {
+        val response = JSONObject("""
+            {"audios":[{"owner_id":1,"id":1,"title":"One","artist":"A","duration":61},
+              {"owner_id":2,"id":2,"title":"Two","artist":"B","duration":62}],
+             "block":{"id":"block-7","audios_ids":["2_2_key","1_1_key"],"next_from":"cursor-next"}}
+        """.trimIndent())
+        val page = parseLibraryPage(response, response.getJSONObject("block"), null)
+
+        assertEquals(listOf("2_2", "1_1"), page.rows.map { it.key })
+        assertEquals(listOf(0, 1), page.rows.map { it.index })
+        assertEquals(2, page.nextPage?.offset)
+        assertEquals("block-7", page.nextPage?.block)
+        assertEquals("cursor-next", page.nextPage?.from)
+    }
+
+    @Test fun libraryPageStopsWhenCursorRepeatsAndContinuesWhenItChanges() {
+        val response = JSONObject("""
+            {"audios":[{"owner_id":1,"id":1,"title":"One","artist":"A","duration":61}],
+             "block":{"id":"block-7","audios_ids":["1_1"],"next_from":"same"}}
+        """.trimIndent())
+        val current = VkCursor(5, "block-7", "same")
+        val repeated = parseLibraryPage(response, response.getJSONObject("block"), current)
+        assertNull(repeated.nextPage)
+
+        response.getJSONObject("block").put("next_from", "next")
+        val continued = parseLibraryPage(response, response.getJSONObject("block"), current)
+        assertEquals(6, continued.nextPage?.offset)
+        assertEquals("block-7", continued.nextPage?.block)
+        assertEquals("next", continued.nextPage?.from)
+        assertEquals(5, continued.rows.single().index)
     }
 
     @Test fun parsesCatalogSectionOrderAndDeduplicatesAudioIds() {
