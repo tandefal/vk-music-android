@@ -57,6 +57,10 @@ internal fun SettingsScreen(
     onClearCache: () -> Unit,
     canSignOut: Boolean,
     onSignOut: () -> Unit,
+    yandexEnabled: Boolean,
+    onYandexEnabled: (Boolean) -> Unit,
+    yandexAccount: String?,
+    onYandexAccount: () -> Unit,
     updateLabel: String,
     updateEnabled: Boolean,
     onUpdate: () -> Unit,
@@ -100,10 +104,28 @@ internal fun SettingsScreen(
             enabled = canClearDownloads)
 
         SettingsSection("Аккаунт")
-        SettingRow(AppIcons.Refresh, "Сбросить кэш списков", "«Моя музыка» и чарт заново загрузятся из VK",
+        SettingRow(AppIcons.Refresh, "Сбросить кэш списков",
+            if (yandexEnabled) "Списки VK и Яндекс Музыки загрузятся заново" else "«Моя музыка» и чарт заново загрузятся из VK",
             Modifier.clickable(enabled = canClearCache, role = Role.Button, onClick = onClearCache), enabled = canClearCache)
         SettingRow(AppIcons.Logout, "Выйти из аккаунта VK", null,
             Modifier.clickable(enabled = canSignOut, role = Role.Button, onClick = onSignOut), enabled = canSignOut)
+
+        SettingsSection("Яндекс Музыка")
+        SettingRow(
+            AppIcons.MusicNote,
+            "Яндекс Музыка",
+            "Поиск, Моя волна, «Мне нравится» и плейлисты рядом с VK",
+            Modifier.toggleable(yandexEnabled, role = Role.Switch, onValueChange = onYandexEnabled),
+        ) { Switch(yandexEnabled, null) }
+        if (yandexEnabled) {
+            // The account line is the sign-out button once signed in.
+            SettingRow(
+                if (yandexAccount != null) AppIcons.Logout else AppIcons.FavoriteBorder,
+                if (yandexAccount != null) "Выйти из Яндекс Музыки" else "Войти в Яндекс Музыку",
+                yandexAccount ?: "Для прослушивания нужна подписка Плюс",
+                Modifier.clickable(role = Role.Button, onClick = onYandexAccount),
+            )
+        }
 
         SettingsSection("О приложении")
         SettingRow(AppIcons.Update, updateLabel, "Версия ${BuildConfig.VERSION_NAME}",

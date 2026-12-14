@@ -105,7 +105,7 @@ internal class NativePlayer(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (engine !== player) return
                     if (playbackState == Player.STATE_READY) {
-                        if (stream != null && kotlin.math.abs(player.duration - stream.duration) > 2_000) {
+                        if (stream != null && stream.duration > 0 && kotlin.math.abs(player.duration - stream.duration) > 2_000) {
                             fail()
                             return
                         }

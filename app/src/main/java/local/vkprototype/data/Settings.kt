@@ -13,3 +13,7 @@ internal val equalizerKey = stringPreferencesKey("equalizer")
 // The applied VK Mix settings as VK takes them, and their names for the main screen.
 internal val mixOptionsKey = stringPreferencesKey("mix_options")
 internal val mixLabelKey = stringPreferencesKey("mix_label")
+// The Yandex Music module: whether it is on, which service the tabs show, and the account token, kept only on the device.
+internal val yandexEnabledKey = booleanPreferencesKey("yandex_enabled")
+internal val yandexSelectedKey = booleanPreferencesKey("yandex_selected")
+internal val yandexTokenKey = stringPreferencesKey("yandex_token")

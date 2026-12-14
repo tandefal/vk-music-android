@@ -17,7 +17,7 @@ import kotlin.math.abs
 
 internal suspend fun downloadVkTrack(track: JSONObject, row: MusicRow, audio: File, cover: File?, userAgent: String): Long {
     val (source, duration) = resolveSource(track, userAgent)
-    downloadFile(source, audio, "audio/mp4", 100_000_000, userAgent)
+    downloadFile(source, audio, listOf("audio/mp4"), 100_000_000, userAgent)
     if (cover != null) downloadVkCover(row, cover, userAgent)
     return duration
 }
@@ -26,7 +26,7 @@ internal suspend fun downloadVkTrack(track: JSONObject, row: MusicRow, audio: Fi
 internal suspend fun downloadVkCover(row: MusicRow, cover: File, userAgent: String) {
     val picture = row.cover?.let { offlineUrl(it, setOf("vkuserphoto.ru", "userapi.com")) } ?: return
     try {
-        downloadFile(picture, cover, "image/", 2_000_000, userAgent)
+        downloadFile(picture, cover, listOf("image/"), 2_000_000, userAgent)
     } catch (_: IOException) {
         cover.delete()
     }
@@ -109,7 +109,7 @@ private data class AudioRepresentation(val bandwidth: Long, var base: String? = 
 
 private val audioHosts = setOf("vkuser.net", "okcdn.ru")
 
-private fun offlineUrl(text: String, hosts: Set<String>): URI? {
+internal fun offlineUrl(text: String, hosts: Set<String>): URI? {
     val uri = runCatching { URI(text) }.getOrNull() ?: return null
     val host = uri.host?.lowercase() ?: return null
     return uri.takeIf {
@@ -118,38 +118,53 @@ private fun offlineUrl(text: String, hosts: Set<String>): URI? {
     }
 }
 
-private suspend fun downloadFile(uri: URI, target: File, contentType: String, limit: Long, userAgent: String) = withContext(Dispatchers.IO) {
-    val connection = uri.toURL().openConnection() as HttpURLConnection
-    try {
-        connection.instanceFollowRedirects = false
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 8_000
-        connection.setRequestProperty("Accept-Encoding", "identity")
-        connection.setRequestProperty("User-Agent", userAgent)
-        val type = connection.contentType?.substringBefore(';').orEmpty()
-        val matches = if (contentType.endsWith('/')) type.startsWith(contentType) else type == contentType
-        val length = connection.contentLengthLong
-        if (connection.responseCode != 200 || !matches || length !in 1..limit ||
-            connection.getHeaderField("Content-Range") != null
-        ) throw IOException("Unexpected response for offline file")
-        connection.inputStream.use { input ->
-            target.outputStream().use { output ->
-                val buffer = ByteArray(32_768)
-                var copied = 0L
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    copied += count
-                    if (copied > length) throw IOException("Offline file exceeds the declared size")
-                    output.write(buffer, 0, count)
-                }
-                if (copied != length) throw IOException("Offline file is incomplete")
+/** [types] are exact content types or, ending with '/', their prefixes; redirects are followed only to [redirects]. */
+internal suspend fun downloadFile(
+    uri: URI, target: File, types: List<String>, limit: Long, userAgent: String, redirects: Set<String> = emptySet(),
+): Unit = withContext(Dispatchers.IO) {
+    var source = uri
+    repeat(4) {
+        val connection = source.toURL().openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 8_000
+            connection.readTimeout = 8_000
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            connection.setRequestProperty("User-Agent", userAgent)
+            val code = connection.responseCode
+            if (code in 300..399 && redirects.isNotEmpty()) {
+                source = connection.getHeaderField("Location")
+                    ?.let { runCatching { source.resolve(it).toString() }.getOrNull() }
+                    ?.let { offlineUrl(it, redirects) } ?: throw IOException("Unexpected redirect for offline file")
+                return@repeat
             }
+            val type = connection.contentType?.substringBefore(';').orEmpty()
+            val matches = types.any { if (it.endsWith('/')) type.startsWith(it) else type == it }
+            val length = connection.contentLengthLong
+            if (code != 200 || !matches || length !in 1..limit ||
+                connection.getHeaderField("Content-Range") != null
+            ) throw IOException("Unexpected response for offline file")
+            connection.inputStream.use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(32_768)
+                    var copied = 0L
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        copied += count
+                        if (copied > length) throw IOException("Offline file exceeds the declared size")
+                        output.write(buffer, 0, count)
+                    }
+                    if (copied != length) throw IOException("Offline file is incomplete")
+                }
+            }
+            return@withContext
+        } finally {
+            connection.disconnect()
         }
-    } finally {
-        connection.disconnect()
     }
+    throw IOException("Too many redirects for offline file")
 }
 
 internal class VkStream(val uri: URI, val duration: Long, val userAgent: String)

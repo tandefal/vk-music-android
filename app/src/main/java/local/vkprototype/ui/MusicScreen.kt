@@ -74,9 +74,12 @@ import local.vkprototype.data.mixOptionsKey
 import local.vkprototype.data.readLatestRelease
 import local.vkprototype.data.settingsStore
 import local.vkprototype.data.themeKey
+import local.vkprototype.data.yandexEnabledKey
+import local.vkprototype.data.yandexSelectedKey
 import local.vkprototype.playback.PlaybackProbeService
 import local.vkprototype.vkweb.MixSelection
 import local.vkprototype.vkweb.MixSettings
+import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
@@ -84,6 +87,8 @@ import local.vkprototype.vkweb.VkPlayerCommand
 import local.vkprototype.vkweb.label
 import local.vkprototype.vkweb.mixOptions
 import local.vkprototype.vkweb.selection
+import local.vkprototype.ymusic.isYandex
+import local.vkprototype.ymusic.isYandexKey
 import org.json.JSONException
 import java.io.File
 import java.io.IOException
@@ -96,6 +101,9 @@ private enum class Section(val title: String, val icon: ImageVector, val source:
     SEARCH("Поиск", AppIcons.Search, MusicSource.SEARCH),
 }
 
+// Tabs showing Yandex Music get their own content, so their lists and scroll positions never mix with the VK ones.
+private val yandexTabs = Section.entries.map { it.name + ":ym" }
+
 @Composable
 internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val uiContext = LocalContext.current
@@ -104,6 +112,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         .collectAsState(emptyPreferences())
     val theme = preferences[themeKey] ?: "Системная"
     val autoDownload = preferences[autoDownloadKey] == true
+    val yandexOn = preferences[yandexEnabledKey] == true
+    val showYandex = yandexOn && preferences[yandexSelectedKey] == true
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val dark = theme == "Тёмная" || (theme == "Системная" && isSystemInDarkTheme())
@@ -118,7 +128,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val nativePlayer = owner?.player
     val localTrack = owner?.currentDownload
     val player = nativePlayer?.state
-    val favorites = owner?.favorites.orEmpty()
+    val ym = if (yandexOn) owner?.yandex else null
+    // With the Yandex module off, its downloads stay on the phone but out of sight.
+    val favorites = owner?.favorites.orEmpty().let { all -> if (yandexOn) all else all.filterNot { isYandexKey(it.key) } }
     val loginInProgress = session?.loginInProgress == true
     val loginRequired = session?.loginRequired == true
     val signingOut = session?.signingOut == true
@@ -136,6 +148,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     var clearDownloadsOpen by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
+    var yandexPlaylist by rememberSaveable { mutableStateOf("") }
+    var yandexLoginOpen by rememberSaveable { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var pendingRemoval by remember(session) { mutableStateOf<MusicRow?>(null) }
     var pendingOfflineRemoval by remember { mutableStateOf<OfflineTrack?>(null) }
@@ -244,10 +258,16 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     fun clearSearch() {
         if (section != Section.SEARCH) return
         focus.clearFocus()
-        session?.cancelSearch()
+        if (showYandex) ym?.cancelLoad() else session?.cancelSearch()
         draft = ""
         query = ""
     }
+
+    fun yandexKey(list: MusicSource) = MusicListKey(list, when (list) {
+        MusicSource.SEARCH -> query
+        MusicSource.COLLECTION -> yandexPlaylist
+        else -> ""
+    })
 
     fun select(next: MusicSource, refresh: Boolean = false) {
         // Navigating now would drop the collection change VK is still confirming.
@@ -256,6 +276,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         favoritesSelected = false
         source = next
         notice = null
+        if (showYandex) {
+            ym?.selectList(yandexKey(next), refresh)
+            return
+        }
         // Without a VK session the tab still opens and shows the sign-in state; the effect below loads it after sign-in.
         if (loginInProgress || loginRequired || signingOut) return
         session?.selectList(next, query, refresh)
@@ -269,7 +293,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
 
     fun cancelSearch() {
-        session?.cancelSearch()
+        if (showYandex) ym?.cancelLoad() else session?.cancelSearch()
         // The typed text stays in the field, so the search can be edited and started again.
         query = ""
     }
@@ -303,8 +327,17 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
     }
 
+    fun like(row: MusicRow) {
+        notice = null
+        ym?.toggleLike(row) { if (!it) notice = "Яндекс Музыка не приняла изменение" }
+    }
+
+    fun chooseService(yandex: Boolean) {
+        if (yandex != showYandex) savePreference(yandexSelectedKey, yandex)
+    }
+
     fun save(from: MusicSource, row: MusicRow) {
-        if (from == MusicSource.SEARCH) notice = "Из поиска скачать нельзя: добавьте трек в «Мою музыку» и скачайте его там"
+        if (from == MusicSource.SEARCH && !row.isYandex) notice = "Из поиска скачать нельзя: добавьте трек в «Мою музыку» и скачайте его там"
         else owner?.saveTrack(from, row)
     }
 
@@ -338,9 +371,11 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
     }
 
-    LaunchedEffect(session, loginInProgress, loginRequired) {
-        if (!favoritesSelected && session?.status == null) select(source)
+    LaunchedEffect(session, loginInProgress, loginRequired, showYandex, ym?.signedIn) {
+        if (!favoritesSelected && (showYandex || session?.status == null)) select(source)
     }
+
+    LaunchedEffect(ym, ym?.signedIn) { ym?.refresh() }
 
     LaunchedEffect(session) {
         if (session == null) return@LaunchedEffect
@@ -352,8 +387,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
     }
 
-    BackHandler(showPlayer || settingsOpen || favoritesSelected || loginInProgress) {
+    BackHandler(yandexLoginOpen || showPlayer || settingsOpen || favoritesSelected || loginInProgress) {
         when {
+            yandexLoginOpen -> yandexLoginOpen = false
             showPlayer -> fullPlayer(false)
             settingsOpen -> settingsOpen = false
             favoritesSelected -> select(source)
@@ -379,7 +415,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val savedIds = remember(favorites) { favorites.mapNotNullTo(mutableSetOf()) { it.trackId } }
     val actionPending = session?.trackActionPending == true
     val searching = section == Section.SEARCH && !settingsOpen && query.isNotBlank() &&
-        session?.isLoadingList(MusicSource.SEARCH, query) == true
+        if (showYandex) ym?.isLoading(yandexKey(MusicSource.SEARCH)) == true
+        else session?.isLoadingList(MusicSource.SEARCH, query) == true
 
     val playingOnline = owner?.online
     // Every tab marks the same track, whether it came from a VK list or from «Загрузки».
@@ -390,7 +427,23 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
     val currentSaved = localTrack ?: currentRow?.let { row -> favorites.firstOrNull { it.matches(row) } }
     val listSource = playingOnline?.source
-    val mixCurrent = listSource == MusicSource.MIX
+    val playingYandex = currentKey?.let(::isYandexKey) == true
+    val mixPlaying = listSource == MusicSource.MIX
+    // The full player names the list the track plays from, so a playlist is told apart from a search or the mix.
+    val playingFrom = playingOnline?.let { playing ->
+        when (playing.source) {
+            MusicSource.MIX -> if (playingYandex) "Моя волна" else "VK Микс"
+            MusicSource.CHART -> "Чарт"
+            MusicSource.SEARCH -> "Поиск «${playing.query}»"
+            MusicSource.COLLECTION -> when {
+                !playingYandex -> "Моя музыка"
+                playing.query.isEmpty() -> "Мне нравится"
+                else -> ym?.playlists?.firstOrNull { it.id == playing.query }?.let { "Плейлист «${it.title}»" } ?: "Плейлист"
+            }
+        }
+    } ?: "Загрузки".takeIf { localTrack != null }
+    // The main screen shows the mix of the chosen service, so the other one plays in the mini player.
+    val mixCurrent = mixPlaying && playingYandex == showYandex
     // The main screen shows the playing mix track itself, so the mini player steps aside there.
     val mixHero = section == Section.MIX && !settingsOpen && mixCurrent
     val mixPreparing = owner?.mixStarting == true || mixCurrent && player == null && owner?.preparing == true
@@ -399,6 +452,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     } == true
     val playerActions = listOf(
         when {
+            playingYandex -> {
+                val liked = currentRow != null && ym != null && currentRow.key in ym.liked
+                PlayerAction(if (liked) AppIcons.Favorite else AppIcons.FavoriteBorder,
+                    if (liked) "В «Мне нравится»" else "Мне нравится", active = liked,
+                    enabled = currentRow != null && ym?.likePending == null,
+                    busy = currentRow != null && ym?.likePending == currentRow.key) { currentRow?.let(::like) }
+            }
             currentRow == null || listSource == null ->
                 PlayerAction(AppIcons.Add, "В мою музыку", enabled = false) {}
             inCollection && listSource == MusicSource.COLLECTION ->
@@ -426,6 +486,32 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         },
         PlayerAction(AppIcons.Tune, "Эквалайзер", active = owner?.equalizer?.enabled == true) { equalizerOpen = true },
     )
+
+    val serviceSwitch: (@Composable () -> Unit)? = if (yandexOn) ({ ServiceSwitch(showYandex, { chooseService(it) }) }) else null
+    // «Скачать на телефон» or «Удалить с телефона» in the menu of a track.
+    val offlineItem: @Composable (MusicSource, MusicRow, () -> Unit) -> Unit = { list, row, close ->
+        val saved = favorites.firstOrNull { it.matches(row) }
+        if (saved != null) {
+            DropdownMenuItem(
+                text = { Text("Удалить с телефона") },
+                leadingIcon = { Icon(AppIcons.Delete, null) },
+                onClick = {
+                    close()
+                    pendingOfflineRemoval = saved
+                },
+            )
+        } else {
+            DropdownMenuItem(
+                text = { Text(if (owner?.saving == row.key) "Скачиваем…" else "Скачать на телефон") },
+                leadingIcon = { Icon(AppIcons.Download, null) },
+                enabled = owner?.saving == null && !actionPending,
+                onClick = {
+                    close()
+                    save(list, row)
+                },
+            )
+        }
+    }
 
     val message = notice ?: owner?.offlineNotice ?: nativePlayer?.error
     // Service notices cannot be cleared from here, so shown ones are hidden until all notices are gone.
@@ -513,9 +599,17 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                     keyboardActions = KeyboardActions(onSearch = { search() }),
                                 )
                             }
+                            AnimatedVisibility(yandexOn && !settingsOpen && section != Section.DOWNLOADS && section != Section.MIX) {
+                                ServiceSwitch(showYandex, { chooseService(it) },
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                            }
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 AnimatedContent(
-                                    if (settingsOpen) "settings" else section.name,
+                                    when {
+                                        settingsOpen -> "settings"
+                                        showYandex && section != Section.DOWNLOADS -> section.name + ":ym"
+                                        else -> section.name
+                                    },
                                     Modifier.fillMaxSize(),
                                     transitionSpec = { fadeIn(tween(220, delayMillis = 60)) togetherWith fadeOut(tween(120)) },
                                     label = "content",
@@ -540,9 +634,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 onAutoDownload = { savePreference(autoDownloadKey, it) },
                                                 canClearDownloads = favorites.isNotEmpty(),
                                                 onClearDownloads = { clearDownloadsOpen = true },
-                                                canClearCache = session?.available == true && !loginInProgress && !loginRequired && !signingOut,
+                                                canClearCache = session?.available == true && !loginInProgress && !loginRequired && !signingOut ||
+                                                    ym?.signedIn == true,
                                                 onClearCache = {
-                                                    session?.clearListCache()
+                                                    if (session?.available == true && !loginInProgress && !loginRequired && !signingOut) {
+                                                        session.clearListCache()
+                                                    }
+                                                    ym?.clearCache()
                                                     notice = "Кэш сброшен, списки загрузятся заново"
                                                 },
                                                 canSignOut = session?.available == true && !loginInProgress && !loginRequired && !signingOut,
@@ -552,6 +650,21 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                         notice = null
                                                         settingsOpen = false
                                                     }
+                                                },
+                                                yandexEnabled = yandexOn,
+                                                onYandexEnabled = { savePreference(yandexEnabledKey, it) },
+                                                yandexAccount = ym?.takeIf { it.signedIn }?.let { yandex ->
+                                                    yandex.account?.let {
+                                                        it.login.ifEmpty { "Аккаунт Яндекса" } + " · " +
+                                                            if (it.plus) "Плюс активен" else "без Плюса треки не играют"
+                                                    } ?: if (yandex.accountFailed) "Не удалось проверить аккаунт" else "Проверяем аккаунт…"
+                                                },
+                                                onYandexAccount = {
+                                                    if (ym?.signedIn == true) {
+                                                        if (playingYandex) owner?.stopProbe()
+                                                        ym.signOut()
+                                                        notice = "Вы вышли из Яндекс Музыки"
+                                                    } else yandexLoginOpen = true
                                                 },
                                                 updateLabel = when {
                                                     checkingRelease -> "Проверяем обновления…"
@@ -570,10 +683,112 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 "Скачайте трек из «Моей музыки» или чарта, и он будет играть без интернета")
                                         } else savedStates.SaveableStateProvider(target) {
                                             DownloadsList(
-                                                favorites, downloads, currentKey, player?.playing == true,
+                                                favorites, downloads, currentKey, player?.playing == true, yandexOn,
                                                 onRowClick = { track, current -> if (current) fullPlayer(true) else owner?.playOffline(track) },
                                                 remove = { pendingOfflineRemoval = it },
                                             )
+                                        }
+                                        in yandexTabs -> {
+                                            val list = Section.valueOf(target.substringBefore(':')).source ?: MusicSource.COLLECTION
+                                            val yandex = ym
+                                            val listKey = yandexKey(list)
+                                            val snapshot = yandex?.snapshot(listKey)
+                                            LaunchedEffect(yandex, listKey, yandex?.signedIn) { yandex?.selectList(listKey) }
+                                            when {
+                                                yandex == null || !yandex.ready -> if (list != MusicSource.MIX) SkeletonList()
+                                                list == MusicSource.MIX -> MixScreen(
+                                                    title = "Моя волна",
+                                                    label = if (yandex.signedIn) "Рекомендации Яндекс Музыки для вас"
+                                                    else "Войдите в Яндекс Музыку, чтобы слушать волну",
+                                                    yandex = true,
+                                                    playing = mixCurrent && player?.playing == true,
+                                                    preparing = mixPreparing,
+                                                    animate = !showPlayer,
+                                                    track = currentRow.takeIf { mixCurrent },
+                                                    audio = nativePlayer?.track?.audio?.takeIf { mixCurrent },
+                                                    localCover = nativePlayer?.track?.cover,
+                                                    position = { nativePlayer?.position() ?: 0 },
+                                                    streamPulse = { nativePlayer?.streamPulse() ?: 0f },
+                                                    collection = playerActions.first(),
+                                                    onPlay = {
+                                                        notice = null
+                                                        when {
+                                                            !yandex.signedIn -> yandexLoginOpen = true
+                                                            mixCurrent && player != null -> command(
+                                                                if (player.playing) VkPlayerCommand.PAUSE else VkPlayerCommand.PLAY)
+                                                            !mixPreparing -> owner?.playMix("", yandexWave = true)
+                                                        }
+                                                    },
+                                                    onOpenPlayer = { fullPlayer(true) },
+                                                    onNext = { command(VkPlayerCommand.NEXT) },
+                                                    onSettings = null,
+                                                    service = serviceSwitch,
+                                                )
+                                                !yandex.signedIn -> StateMessage(AppIcons.MusicNote, "Войдите в Яндекс Музыку",
+                                                    "Музыка загрузится из вашего аккаунта Яндекса") {
+                                                    Button(onClick = { yandexLoginOpen = true }) { Text("Войти в Яндекс Музыку") }
+                                                }
+                                                list == MusicSource.SEARCH && query.isBlank() -> StateMessage(AppIcons.Search,
+                                                    "Найдите музыку", "Введите название трека или исполнителя")
+                                                else -> Column(Modifier.fillMaxSize()) {
+                                                    if (list == MusicSource.COLLECTION) {
+                                                        PlaylistCards(yandex.playlists, yandex.liked.size, yandexPlaylist) {
+                                                            yandexPlaylist = it
+                                                            select(MusicSource.COLLECTION)
+                                                        }
+                                                    }
+                                                    Box(Modifier.weight(1f)) {
+                                                        when {
+                                                            snapshot != null && snapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(
+                                                                target + "/" + listKey.query.takeIf { list == MusicSource.COLLECTION }.orEmpty(),
+                                                            ) {
+                                                                MusicList(
+                                                                    list, snapshot.rows, snapshot.query, player,
+                                                                    currentKey, false, savedKeys, savedIds, owner?.saving,
+                                                                    hasMore = snapshot.nextPage != null,
+                                                                    loadMore = { yandex.loadMore(listKey) },
+                                                                    onRowClick = { row, current ->
+                                                                        if (current) fullPlayer(true)
+                                                                        else {
+                                                                            notice = null
+                                                                            // A failure comes as the player's own notice, which names the reason.
+                                                                            owner?.playOnline(list, listKey.query, row) {}
+                                                                        }
+                                                                    },
+                                                                ) { row, close ->
+                                                                    val liked = row.key in yandex.liked
+                                                                    DropdownMenuItem(
+                                                                        text = { Text(if (liked) "Убрать из «Мне нравится»" else "Мне нравится") },
+                                                                        leadingIcon = { Icon(if (liked) AppIcons.Favorite else AppIcons.FavoriteBorder, null) },
+                                                                        enabled = yandex.likePending == null,
+                                                                        onClick = {
+                                                                            close()
+                                                                            like(row)
+                                                                        },
+                                                                    )
+                                                                    offlineItem(list, row, close)
+                                                                }
+                                                            }
+                                                            yandex.isLoading(listKey) || snapshot == null && !yandex.failed(listKey) -> SkeletonList()
+                                                            else -> StateMessage(
+                                                                when {
+                                                                    snapshot == null -> AppIcons.CloudOff
+                                                                    list == MusicSource.SEARCH -> AppIcons.SearchOff
+                                                                    else -> AppIcons.MusicOff
+                                                                },
+                                                                when {
+                                                                    snapshot == null -> "Не удалось получить список Яндекс Музыки"
+                                                                    list == MusicSource.SEARCH -> "Ничего не найдено"
+                                                                    else -> "В списке пока нет треков"
+                                                                },
+                                                                if (snapshot == null) "Проверьте подключение к интернету" else null,
+                                                            ) {
+                                                                OutlinedButton(onClick = { select(list, refresh = true) }) { Text("Повторить") }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                         else -> {
                                             // Exiting content keeps its own source, so two lists never share a saved-state key.
@@ -595,14 +810,11 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                         }) { Text("Открыть заново") }
                                                     }
                                                 }
-                                                loginRequired -> StateMessage(AppIcons.MusicNote, "Войдите в VK",
-                                                    "Музыка загружается из вашего аккаунта ВКонтакте") {
-                                                    Button(onClick = { openLogin() }) { Text("Войти в VK") }
-                                                }
-                                                !session.bridgeAvailable -> StateMessage(AppIcons.CloudOff, "Обновите Android System WebView",
-                                                    "Без новой версии WebView список музыки недоступен")
-                                                list == MusicSource.MIX -> MixScreen(
-                                                    label = preferences[mixLabelKey].orEmpty(),
+                                                // With Yandex on, the main screen stays to switch services, and its play button signs in to VK.
+                                                list == MusicSource.MIX && (yandexOn || !loginRequired && session.bridgeAvailable) -> MixScreen(
+                                                    title = "VK Микс",
+                                                    label = if (loginRequired) "Войдите в VK, чтобы слушать микс" else preferences[mixLabelKey].orEmpty(),
+                                                    yandex = false,
                                                     playing = mixCurrent && player?.playing == true,
                                                     preparing = mixPreparing,
                                                     animate = !showPlayer,
@@ -615,6 +827,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     onPlay = {
                                                         notice = null
                                                         when {
+                                                            loginRequired -> openLogin()
                                                             mixCurrent && player != null -> command(
                                                                 if (player.playing) VkPlayerCommand.PAUSE else VkPlayerCommand.PLAY)
                                                             !mixPreparing -> owner?.playMix(preferences[mixOptionsKey].orEmpty())
@@ -622,8 +835,15 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     },
                                                     onOpenPlayer = { fullPlayer(true) },
                                                     onNext = { command(VkPlayerCommand.NEXT) },
-                                                    onSettings = { mixSettingsOpen = true },
+                                                    onSettings = if (loginRequired) null else ({ mixSettingsOpen = true }),
+                                                    service = serviceSwitch,
                                                 )
+                                                loginRequired -> StateMessage(AppIcons.MusicNote, "Войдите в VK",
+                                                    "Музыка загружается из вашего аккаунта ВКонтакте") {
+                                                    Button(onClick = { openLogin() }) { Text("Войти в VK") }
+                                                }
+                                                !session.bridgeAvailable -> StateMessage(AppIcons.CloudOff, "Обновите Android System WebView",
+                                                    "Без новой версии WebView список музыки недоступен")
                                                 list == MusicSource.SEARCH && query.isBlank() -> StateMessage(AppIcons.Search,
                                                     "Найдите музыку", "Введите название трека или исполнителя")
                                                 listSnapshot != null && listSnapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(target) {
@@ -668,29 +888,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                 },
                                                             )
                                                         }
-                                                        if (list != MusicSource.SEARCH) {
-                                                            val saved = favorites.firstOrNull { it.matches(row) }
-                                                            if (saved != null) {
-                                                                DropdownMenuItem(
-                                                                    text = { Text("Удалить с телефона") },
-                                                                    leadingIcon = { Icon(AppIcons.Delete, null) },
-                                                                    onClick = {
-                                                                        close()
-                                                                        pendingOfflineRemoval = saved
-                                                                    },
-                                                                )
-                                                            } else {
-                                                                DropdownMenuItem(
-                                                                    text = { Text(if (owner?.saving == row.key) "Скачиваем…" else "Скачать на телефон") },
-                                                                    leadingIcon = { Icon(AppIcons.Download, null) },
-                                                                    enabled = owner?.saving == null && !actionPending,
-                                                                    onClick = {
-                                                                        close()
-                                                                        save(list, row)
-                                                                    },
-                                                                )
-                                                            }
-                                                        }
+                                                        if (list != MusicSource.SEARCH) offlineItem(list, row, close)
                                                     }
                                                 }
                                                 session.isLoadingList(list, query) -> SkeletonList()
@@ -725,6 +923,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                         onOpen = { fullPlayer(true) },
                                         onToggle = { command(if (mini.playing) VkPlayerCommand.PAUSE else VkPlayerCommand.PLAY) },
                                         onNext = { command(VkPlayerCommand.NEXT) },
+                                        fromYandex = playingYandex.takeIf { yandexOn },
                                     )
                                 }
                             }
@@ -778,10 +977,23 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 ) {
                     FullPlayer(
                         // The mix ignores shuffling, so its switch is shown as unavailable.
-                        shownPlayer?.let { if (mixCurrent) it.copy(shuffle = null) else it }, nativePlayer?.track?.cover, playerActions,
+                        shownPlayer?.let { if (mixPlaying) it.copy(shuffle = null) else it }, nativePlayer?.track?.cover, playerActions,
                         onClose = { fullPlayer(false) },
                         onCommand = { action, percent -> command(action, percent) },
                         onToggleMode = { toggleMode(it) },
+                        fromYandex = playingYandex.takeIf { yandexOn },
+                        from = playingFrom,
+                    )
+                }
+
+                if (yandexLoginOpen && ym != null) {
+                    YandexLogin(
+                        onToken = { token ->
+                            yandexLoginOpen = false
+                            notice = "Входим в Яндекс Музыку…"
+                            ym.signIn(token) { notice = if (it) "Вы вошли в Яндекс Музыку" else "Не удалось войти в Яндекс Музыку" }
+                        },
+                        onCancel = { yandexLoginOpen = false },
                     )
                 }
 

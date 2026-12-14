@@ -14,6 +14,8 @@ internal data class MusicRow(
     val cover: String? = null,
     val accessKey: String? = null,
     val trackId: Long? = null,
+    // Yandex gives the exact length, which checks the downloaded file; VK rows carry it in their audio data instead.
+    val durationMs: Long? = null,
 )
 
 internal data class OnlinePlayer(

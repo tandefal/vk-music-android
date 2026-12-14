@@ -40,6 +40,7 @@ import local.vkprototype.data.autoDownloadKey
 import local.vkprototype.data.equalizerKey
 import local.vkprototype.data.loadTrackArtwork
 import local.vkprototype.data.settingsStore
+import local.vkprototype.data.yandexEnabledKey
 import local.vkprototype.ui.MainActivity
 import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
@@ -48,10 +49,17 @@ import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkCursor
 import local.vkprototype.vkweb.VkApiError
+import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.VkPlayerCommand
 import local.vkprototype.vkweb.VkPlayerControls
 import local.vkprototype.vkweb.VkWebSession
+import local.vkprototype.vkweb.VkStream
 import local.vkprototype.vkweb.sameRecording
+import local.vkprototype.ymusic.YandexLoginRequired
+import local.vkprototype.ymusic.YandexMusic
+import local.vkprototype.ymusic.YandexPlusRequired
+import local.vkprototype.ymusic.isYandex
+import local.vkprototype.ymusic.isYandexKey
 import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -100,6 +108,8 @@ internal class PlaybackProbeService : Service() {
     private var autoDownload = false
     private lateinit var libraryStartup: Job
     private var retrySaveAt = 0L
+    private var yandexEnabled = false
+    val yandex by lazy { YandexMusic(applicationContext, work) }
 
     private data class Card(val title: String, val artist: String, val duration: Long?,
                             val controls: VkPlayerControls, val artwork: Bitmap?)
@@ -136,6 +146,10 @@ internal class PlaybackProbeService : Service() {
             try {
                 settingsStore.data.collect { preferences ->
                     autoDownload = preferences[autoDownloadKey] == true
+                    val enabled = preferences[yandexEnabledKey] == true
+                    // Switching the Yandex module off takes its tracks out of the player at once.
+                    if (!enabled && (online?.row?.isYandex == true || player.track?.key?.let(::isYandexKey) == true)) stopProbe()
+                    yandexEnabled = enabled
                     // Later writes come from this service, so only the stored value at start-up is read back.
                     if (!equalizerLoaded) {
                         equalizerLoaded = true
@@ -172,8 +186,9 @@ internal class PlaybackProbeService : Service() {
     }
 
     fun saveTrack(source: MusicSource, row: MusicRow, quiet: Boolean = false) {
-        val web = session ?: return
-        if (source == MusicSource.SEARCH || saving != null || favorites.any { it.matches(row) }) return
+        // VK gives no audio for its search results, while Yandex serves any of its tracks.
+        if (!row.isYandex && (session == null || source == MusicSource.SEARCH)) return
+        if (saving != null || favorites.any { it.matches(row) }) return
         saving = row.key
         if (!quiet) offlineNotice = null
         work.launch {
@@ -181,15 +196,15 @@ internal class PlaybackProbeService : Service() {
                 libraryStartup.join()
                 if (favorites.any { it.matches(row) }) return@launch
                 val saved = library.save(row) { audio, cover ->
-                    web.downloadTrack(row, audio, cover)
+                    download(row, audio, cover)
                 }
                 favorites = listOf(saved) + favorites
                 if (!quiet) offlineNotice = "\u0422\u0440\u0435\u043a \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u0432 \u00ab\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0438\u00bb"
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 if (quiet && online?.row?.key == row.key) retrySaveAt = SystemClock.elapsedRealtime() + 15_000
-                if (!quiet) offlineNotice = "Не удалось сохранить трек. Попробуйте ещё раз"
+                if (!quiet) offlineNotice = failure(error, "Не удалось сохранить трек. Попробуйте ещё раз")
             } finally {
                 saving = null
             }
@@ -204,36 +219,40 @@ internal class PlaybackProbeService : Service() {
     }
 
     fun playOnline(source: MusicSource, query: String, row: MusicRow, onResult: (Boolean) -> Unit) {
-        val web = session ?: return onResult(false)
-        val snapshot = web.listSnapshot(source, query)
+        val snapshot = if (row.isYandex) yandex.snapshot(MusicListKey(source, query))
+        else (session ?: return onResult(false)).listSnapshot(source, query)
         collectionSnapshot = snapshot.takeIf { source == MusicSource.COLLECTION }
         onlineQueue = snapshot?.rows.orEmpty().ifEmpty { listOf(row) }
         queueCursor = snapshot?.nextPage
         playOnlineTrack(OnlineTrack(source, query, row), onResult)
     }
 
-    /** Starts VK Mix with [options] from its settings; an empty string plays the mix VK picks by itself. */
-    fun playMix(options: String) {
-        val web = session ?: return
-        if (mixStarting) return
+    /**
+     * Starts VK Mix with [options] from its settings, where an empty string plays the mix VK picks by itself,
+     * or Yandex My Wave with [yandexWave].
+     */
+    fun playMix(options: String, yandexWave: Boolean = false) {
+        if (mixStarting || !yandexWave && session == null) return
+        val query = if (yandexWave) "" else options
         queuePageJob?.cancel()
         offlineNotice = null
         mixStarting = true
         playWhenReady = true
         queuePageJob = work.launch {
             try {
-                val page = web.loadQueuePage(MusicListKey.of(MusicSource.MIX, options), null)
+                val page = queuePage(MusicSource.MIX, query, yandexWave, null)
                 ensureActive()
-                val first = page.rows.firstOrNull() ?: throw IOException("VK returned an empty mix")
+                val first = page.rows.firstOrNull() ?: throw IOException("The mix is empty")
                 collectionSnapshot = null
                 onlineQueue = appendQueuePage(MusicSource.MIX, emptyList(), page.rows)
                 queueCursor = page.nextPage
                 queuePageJob = null
-                playOnlineTrack(OnlineTrack(MusicSource.MIX, options, first), start = playWhenReady)
+                playOnlineTrack(OnlineTrack(MusicSource.MIX, query, first), start = playWhenReady)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                offlineNotice = "Не удалось запустить микс" + ((error as? VkApiError)?.let { " (код VK ${it.code})" } ?: "")
+                offlineNotice = if (yandexWave) failure(error, "Не удалось запустить Мою волну")
+                else "Не удалось запустить микс" + ((error as? VkApiError)?.let { " (код VK ${it.code})" } ?: "")
             } finally {
                 mixStarting = false
             }
@@ -241,7 +260,7 @@ internal class PlaybackProbeService : Service() {
     }
 
     private fun playOnlineTrack(track: OnlineTrack, onResult: (Boolean) -> Unit = {}, start: Boolean = true) {
-        val web = session ?: return onResult(false)
+        if (!track.row.isYandex && session == null) return onResult(false)
         queuePageJob?.cancel()
         queuePageJob = null
         playbackJob?.cancel()
@@ -259,17 +278,17 @@ internal class PlaybackProbeService : Service() {
                 if (saved != null) {
                     player.play(saved, coverUrl = track.row.cover, start = playWhenReady)
                 } else {
-                    val stream = web.stream(track.row)
+                    val stream = stream(track.row)
                     ensureActive()
                     player.stream(track.row, stream, playWhenReady, track.source == MusicSource.MIX)
                 }
                 onResult(player.error == null)
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 ensureActive()
                 online = null
-                offlineNotice = "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0442\u0440\u0435\u043a \u0434\u043b\u044f \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f"
+                offlineNotice = failure(error, "Не удалось загрузить трек для воспроизведения")
                 onResult(false)
             }
         }
@@ -299,7 +318,8 @@ internal class PlaybackProbeService : Service() {
     private fun move(delta: Int, wrap: Boolean, shuffle: Boolean): Boolean {
         val current = online
         if (current != null) {
-            val recent = session?.listSnapshot(current.source, current.query)
+            val recent = if (current.row.isYandex) yandex.snapshot(MusicListKey(current.source, current.query))
+            else session?.listSnapshot(current.source, current.query)
             if (current.source == MusicSource.COLLECTION && recent != null && recent !== collectionSnapshot) {
                 collectionSnapshot = recent
                 val oldIndex = removedIndex ?: onlineQueue.indexOfFirst { it.sameRecording(current.row) }
@@ -322,14 +342,15 @@ internal class PlaybackProbeService : Service() {
             val next = adjacent(onlineQueue, onlineQueue.getOrNull(index), delta, wrap, random, gap) ?: return false
             playOnlineTrack(current.copy(row = next))
         } else {
-            val next = adjacent(favorites, player.track, delta, wrap, shuffle) ?: return false
+            val queue = if (yandexEnabled) favorites else favorites.filterNot { isYandexKey(it.key) }
+            val next = adjacent(queue, player.track, delta, wrap, shuffle) ?: return false
             playOffline(next)
         }
         return true
     }
 
     private fun loadNextForQueue(current: OnlineTrack): Boolean {
-        val web = session ?: return false
+        if (!current.row.isYandex && session == null) return false
         if (queuePageJob?.isActive == true) return true
         val offset = queueCursor ?: return false
         playWhenReady = true
@@ -341,12 +362,13 @@ internal class PlaybackProbeService : Service() {
                 // The mix never runs out, so batches of repeats stop after a few requests instead of looping.
                 var attempts = if (current.source == MusicSource.MIX) 3 else Int.MAX_VALUE
                 while (cursor != null && attempts-- > 0) {
-                    val page = web.loadQueuePage(MusicListKey.of(current.source, current.query), cursor)
+                    val page = queuePage(current.source, current.query, current.row.isYandex, cursor)
                     ensureActive()
                     if (online !== current) return@launch
                     queueCursor = page.nextPage
                     val added = page.rows.filter { row ->
-                        seen.add(row.key) && (current.source != MusicSource.COLLECTION || !web.recentlyRemoved(row))
+                        seen.add(row.key) &&
+                            !(current.source == MusicSource.COLLECTION && !row.isYandex && session?.recentlyRemoved(row) == true)
                     }
                     if (added.isNotEmpty()) {
                         onlineQueue = appendQueuePage(current.source, onlineQueue, added)
@@ -364,6 +386,23 @@ internal class PlaybackProbeService : Service() {
             }
         }
         return true
+    }
+
+    private suspend fun queuePage(source: MusicSource, query: String, yandexList: Boolean, cursor: VkCursor?): VkListPage =
+        if (yandexList) yandex.loadQueuePage(MusicListKey(source, query), cursor)
+        else (session ?: throw IOException("VK session is closed")).loadQueuePage(MusicListKey.of(source, query), cursor)
+
+    private suspend fun stream(row: MusicRow): VkStream =
+        if (row.isYandex) yandex.stream(row) else (session ?: throw IOException("VK session is closed")).stream(row)
+
+    private suspend fun download(row: MusicRow, audio: File, cover: File?): Long =
+        if (row.isYandex) yandex.downloadTrack(row, audio, cover)
+        else (session ?: throw IOException("VK session is closed")).downloadTrack(row, audio, cover)
+
+    private fun failure(error: Exception, fallback: String): String = when (error) {
+        is YandexPlusRequired -> "Для полных треков нужна подписка Яндекс Плюс"
+        is YandexLoginRequired -> "Войдите в Яндекс Музыку снова"
+        else -> fallback
     }
 
     private fun clearPlayback() {

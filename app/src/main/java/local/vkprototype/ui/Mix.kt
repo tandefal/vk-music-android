@@ -57,10 +57,23 @@ private val glows = listOf(
     Glow(Color(0xFF7B4DFF), -0.12f, 0.06f, 0.46f, 0.66f, 5.1f, 0.5f),
 )
 
-/** The main screen: VK Mix over moving lights, with the playing mix track under the play button. */
+// My Wave moves the same way in the warm colors of Yandex Music.
+private val waveGlows = listOf(
+    Glow(Color(0xFFFFCC00), -0.22f, -0.16f, 0.55f, 0.6f, 0f, 1f),
+    Glow(Color(0xFFFF7A00), 0.22f, -0.04f, 0.5f, 0.46f, 1.7f, 0.6f),
+    Glow(Color(0xFFFF3D6E), 0.02f, 0.2f, 0.56f, 0.37f, 3.4f, 0.85f),
+    Glow(Color(0xFFB548C6), -0.12f, 0.06f, 0.46f, 0.66f, 5.1f, 0.5f),
+)
+
+/**
+ * The main screen: VK Mix or Yandex My Wave over moving lights, with the playing track under the play button and the
+ * [service] choice below it. Only VK Mix has [onSettings].
+ */
 @Composable
 internal fun MixScreen(
+    title: String,
     label: String,
+    yandex: Boolean,
     playing: Boolean,
     preparing: Boolean,
     animate: Boolean,
@@ -73,7 +86,8 @@ internal fun MixScreen(
     onPlay: () -> Unit,
     onOpenPlayer: () -> Unit,
     onNext: () -> Unit,
-    onSettings: () -> Unit,
+    onSettings: (() -> Unit)?,
+    service: (@Composable () -> Unit)? = null,
 ) {
     // The lights follow the bass of the playing track once its file is decoded, a few seconds after it starts.
     val beats by produceState<FloatArray?>(null, audio) {
@@ -81,12 +95,12 @@ internal fun MixScreen(
         value = audio?.let { beatTrack(it) }
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        MixBackdrop(playing, animate, beats, position, streamPulse, Modifier.matchParentSize())
+        MixBackdrop(if (yandex) waveGlows else glows, playing, animate, beats, position, streamPulse, Modifier.matchParentSize())
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("VK Микс", Modifier.semantics { heading() }, style = MaterialTheme.typography.displayLarge,
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.displayLarge,
                 fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
             Text(label.ifEmpty { "Музыкальные рекомендации для вас" }, Modifier.padding(top = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
@@ -105,9 +119,12 @@ internal fun MixScreen(
             AnimatedVisibility(track != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                 (track ?: shown)?.let { MixTrack(it, localCover, collection, onOpenPlayer, onNext) }
             }
-            FilledTonalButton(onClick = onSettings, Modifier.padding(top = 20.dp)) {
-                Icon(AppIcons.Tune, null, Modifier.size(18.dp))
-                Text("Настроить", Modifier.padding(start = 8.dp))
+            if (service != null) Box(Modifier.padding(top = 20.dp)) { service() }
+            if (onSettings != null) {
+                FilledTonalButton(onClick = onSettings, Modifier.padding(top = if (service != null) 12.dp else 20.dp)) {
+                    Icon(AppIcons.Tune, null, Modifier.size(18.dp))
+                    Text("Настроить", Modifier.padding(start = 8.dp))
+                }
             }
         }
     }
@@ -145,7 +162,7 @@ private fun MixTrack(track: MusicRow, localCover: File?, collection: PlayerActio
 }
 
 @Composable
-private fun MixBackdrop(playing: Boolean, animate: Boolean, beats: FloatArray?, position: () -> Int, streamPulse: () -> Float, modifier: Modifier) {
+private fun MixBackdrop(lights: List<Glow>, playing: Boolean, animate: Boolean, beats: FloatArray?, position: () -> Int, streamPulse: () -> Float, modifier: Modifier) {
     val context = LocalContext.current
     // The lights stand still when Android animations are switched off.
     val motion = remember(context) {
@@ -173,7 +190,7 @@ private fun MixBackdrop(playing: Boolean, animate: Boolean, beats: FloatArray?, 
     Canvas(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
         val unit = size.minDimension
         val center = Offset(size.width / 2, size.height * 0.4f)
-        for (glow in glows) {
+        for (glow in lights) {
             val angle = time * glow.speed + glow.phase
             val point = center + Offset(glow.x + 0.2f * cos(angle), glow.y + 0.16f * sin(angle * 1.3f)) * unit
             val swell = pulse * glow.beat

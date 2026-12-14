@@ -74,6 +74,7 @@ internal fun MiniPlayer(
     onToggle: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    fromYandex: Boolean? = null,
 ) {
     // Snapshots arrive every 800 ms; animating between them keeps the line moving instead of jumping.
     val progress = remember { Animatable(player.position ?: 0f) }
@@ -109,7 +110,10 @@ internal fun MiniPlayer(
                 .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Artwork(player.cover, localCover, Modifier.size(44.dp), 8.dp)
+            Box {
+                Artwork(player.cover, localCover, Modifier.size(44.dp), 8.dp)
+                if (fromYandex != null) ServiceBadge(fromYandex, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
+            }
             AnimatedContent(
                 player.title to player.artist,
                 Modifier.weight(1f).padding(horizontal = 12.dp),
@@ -171,6 +175,8 @@ internal fun FullPlayer(
     onClose: () -> Unit,
     onCommand: (VkPlayerCommand, Int) -> Unit,
     onToggleMode: (repeat: Boolean) -> Unit,
+    fromYandex: Boolean? = null,
+    from: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
@@ -200,7 +206,16 @@ internal fun FullPlayer(
         ) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(AppIcons.KeyboardArrowDown, "Свернуть плеер", Modifier.size(32.dp)) }
-                Text("Сейчас играет", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                // Under the heading: the service and the list the track plays from, a playlist, the mix, a search or «Загрузки».
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Сейчас играет", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    if (from != null || fromYandex != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (fromYandex != null) ServiceBadge(fromYandex, Modifier.padding(end = 6.dp))
+                            if (from != null) Text(from, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
                 Spacer(Modifier.size(48.dp))
             }
             if (player == null) {

@@ -54,6 +54,7 @@ import local.vkprototype.data.loadTrackArtwork
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
+import local.vkprototype.ymusic.isYandexKey
 import java.io.File
 
 /** Starts from the memory cache so covers do not blink when a row scrolls back into view. */
@@ -117,6 +118,7 @@ internal fun TrackRow(
     saved: Boolean = false,
     saving: Boolean = false,
     enabled: Boolean = true,
+    fromYandex: Boolean? = null,
     menu: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -143,6 +145,7 @@ internal fun TrackRow(
                     NowPlayingBars(playing, Color.White, Modifier.size(20.dp))
                 }
             }
+            if (fromYandex != null) ServiceBadge(fromYandex, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
         }
         Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
@@ -226,6 +229,7 @@ internal fun DownloadsList(
     summary: String,
     currentKey: String?,
     playing: Boolean,
+    badges: Boolean,
     onRowClick: (track: OfflineTrack, current: Boolean) -> Unit,
     remove: (OfflineTrack) -> Unit,
 ) {
@@ -237,7 +241,8 @@ internal fun DownloadsList(
         items(tracks, key = { it.key }) { track ->
             val current = track.key == currentKey
             TrackRow(track.title, track.artist, null, track.cover, current, current && playing,
-                onClick = { onRowClick(track, current) }, modifier = Modifier.animateItem(), saved = true) { close ->
+                onClick = { onRowClick(track, current) }, modifier = Modifier.animateItem(), saved = true,
+                fromYandex = isYandexKey(track.key).takeIf { badges }) { close ->
                 DropdownMenuItem(
                     text = { Text("Удалить с телефона") },
                     leadingIcon = { Icon(AppIcons.Delete, null) },
