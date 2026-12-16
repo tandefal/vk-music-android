@@ -63,22 +63,28 @@ internal class YandexMusic(private val context: Context, private val scope: Coro
     private var waveSession: String? = null
     private var waveQueue = emptyList<String>()
 
-    init {
-        scope.launch {
-            val token = try {
-                context.settingsStore.data.first()[yandexTokenKey]
-            } catch (_: IOException) {
-                null
-            }
-            if (token != null && client == null) {
-                client = YandexMusicClient(token)
-                signedIn = true
-            }
-            ready = true
+    private val startup = scope.launch {
+        val token = try {
+            context.settingsStore.data.first()[yandexTokenKey]
+        } catch (_: IOException) {
+            null
         }
+        if (token != null && client == null) {
+            client = YandexMusicClient(token)
+            signedIn = true
+        }
+        ready = true
     }
 
     fun snapshot(key: MusicListKey): MusicSnapshot? = lists[key]
+
+    /** The playlists for Android Auto, which has no screen to wait on them: read once per sign-in like [refresh] does. */
+    suspend fun awaitPlaylists(): List<YandexPlaylist> {
+        startup.join()
+        refresh()
+        accountJob?.join()
+        return playlists ?: throw if (client == null) YandexLoginRequired() else IOException("Yandex playlists did not load")
+    }
 
     fun isLoading(key: MusicListKey): Boolean = load?.key == key
 
@@ -296,6 +302,8 @@ internal class YandexMusic(private val context: Context, private val scope: Coro
 
     /** Runs a blocking call off the main thread; a rejected token signs the app out of Yandex. */
     private suspend fun <T> api(block: (YandexMusicClient) -> T): T {
+        // Android Auto can ask for a list as soon as the service starts, before the stored token is read.
+        startup.join()
         val current = client ?: throw YandexLoginRequired()
         val result = try {
             withContext(Dispatchers.IO) { block(current) }

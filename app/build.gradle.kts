@@ -51,6 +51,8 @@ kotlin {
 
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    // The media browser of Android Auto: the platform one has no search, which the car asks through this library.
+    implementation("androidx.media:media:1.7.0")
     implementation(platform("androidx.compose:compose-bom:2025.12.00"))
     implementation("androidx.activity:activity-compose:1.12.2")
     implementation("androidx.webkit:webkit:1.16.0")
