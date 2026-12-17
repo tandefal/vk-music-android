@@ -7,8 +7,8 @@ internal data class MusicListKey(val source: MusicSource, val query: String = ""
     companion object {
         fun of(source: MusicSource, query: String = "") = MusicListKey(source, when (source) {
             MusicSource.SEARCH -> query.trim().take(160)
-            // The mix settings go with every batch of the mix.
-            MusicSource.MIX -> query
+            // The mix settings go with every batch of the mix, and a playlist is its key.
+            MusicSource.MIX, MusicSource.PLAYLIST -> query
             else -> ""
         })
     }
@@ -29,18 +29,19 @@ internal class MusicListCache {
     private val failures = mutableStateMapOf<MusicListKey, ListFailure>()
     // VK can return the old collection right after an add or remove, so the app's own changes stay on top for a minute.
     private val changes = mutableStateListOf<Change>()
+    // The last change the app made to a track also answers later, when My Music is not at hand: the car never loads it.
+    private val made = mutableStateListOf<Change>()
 
     fun recentChange(row: MusicRow, now: Long): Boolean? =
         changes.firstOrNull { it.until > now && it.row.sameRecording(row) }?.added
 
     fun membership(row: MusicRow, now: Long): Boolean? {
         recentChange(row, now)?.let { return it }
-        val collection = entries[MusicListKey.of(MusicSource.COLLECTION)] ?: return null
-        if (collection.expiresAt <= now) return null
-        val snapshot = collection.snapshot
-        if (snapshot.rows.any { it.sameRecording(row) }) return true
+        val collection = entries[MusicListKey.of(MusicSource.COLLECTION)]?.takeIf { it.expiresAt > now }?.snapshot
+        if (collection != null && collection.rows.any { it.sameRecording(row) }) return true
         // Absence from a partial collection says nothing about the remaining pages.
-        return if (snapshot.nextPage == null) false else null
+        if (collection != null && collection.nextPage == null) return false
+        return made.lastOrNull { it.row.sameRecording(row) }?.added
     }
 
     fun snapshot(key: MusicListKey): MusicSnapshot? = entries[key]?.snapshot
@@ -96,10 +97,11 @@ internal class MusicListCache {
         retryAt[key] = now + 5_000
     }
 
-    fun changed(key: MusicListKey, row: MusicRow, now: Long) {
-        val added = key.source != MusicSource.COLLECTION
+    fun changed(key: MusicListKey, row: MusicRow, now: Long, added: Boolean = key.source != MusicSource.COLLECTION) {
         changes.removeAll { it.until <= now || it.row.sameRecording(row) }
         changes += Change(row.copy(saved = added), added, now + 60_000)
+        made.removeAll { it.row.sameRecording(row) }
+        made += Change(row, added, Long.MAX_VALUE)
         val collection = MusicListKey.of(MusicSource.COLLECTION)
         retryAt.remove(collection)
         entries[collection]?.let { entries[collection] = it.copy(expiresAt = 0) }
@@ -129,5 +131,6 @@ internal class MusicListCache {
         retryAt.clear()
         failures.clear()
         changes.clear()
+        made.clear()
     }
 }

@@ -30,9 +30,13 @@ internal class VkCursor(val offset: Int, val block: String? = null, val from: St
 
 internal data class VkListPage(val rows: List<MusicRow>, val nextPage: VkCursor? = null)
 
+/** A playlist or album of the account; [key] is "owner_id_playlist_id" with "_access_key" when VK gives one. */
+internal data class VkPlaylist(val key: String, val title: String, val count: Int, val cover: String?)
+
 internal class VkMusicListClient {
     @Volatile private var libraryId: String? = null
     @Volatile private var accessToken: String? = null
+    @Volatile private var userId: String? = null
 
     fun load(key: MusicListKey, cursor: VkCursor?, cookie: String?, userAgent: String): VkListPage {
         val offset = cursor?.offset ?: 0
@@ -77,8 +81,31 @@ internal class VkMusicListClient {
                         "need_blocks" to "1", "screen_ref" to "search_music_service")
                     VkListPage(parseVkSearchRows(response))
                 }
+                MusicSource.PLAYLIST -> {
+                    if (!playlistKey.matches(key.query)) throw IOException("Invalid VK playlist key")
+                    val parts = key.query.split('_')
+                    val response = api("audio.get", *listOfNotNull("owner_id" to parts[0], "playlist_id" to parts[1],
+                        parts.getOrNull(2)?.let { "access_key" to it }, "count" to playlistPage.toString(),
+                        "offset" to offset.toString()).toTypedArray())
+                    val items = response.getJSONArray("items")
+                    val next = offset + items.length()
+                    VkListPage(parseVkAudioRows(items, offset),
+                        VkCursor(next).takeIf { items.length() > 0 && next < response.optInt("count") })
+                }
             }
         }
+    }
+
+    /** The playlists and albums of the account, its own and the ones it added. */
+    fun playlists(cookie: String?, userAgent: String): List<VkPlaylist> = withToken(cookie, userAgent) { token ->
+        val owner = userId ?: run {
+            val response = post("$apiOrigin/method/users.get?$apiQuery", mapOf("access_token" to token), userAgent)
+            checkApiError(response)
+            response.getJSONArray("response").getJSONObject(0).getLong("id").toString()
+        }
+        userId = owner
+        parseVkPlaylists(call("audio.getPlaylists", mapOf("owner_id" to owner, "count" to "100"), token, userAgent)
+            .getJSONArray("items"))
     }
 
     private fun librarySectionId(response: JSONObject): String {
@@ -107,6 +134,40 @@ internal class VkMusicListClient {
                 throw IOException("VK track is unavailable")
             }
             item
+        }
+    }
+
+    /** Adds the track to My Music and returns the key of the copy VK keeps there. */
+    fun add(row: MusicRow, cookie: String?, userAgent: String): String {
+        if (!trackKey.matches(row.key)) throw IOException("Invalid VK track key")
+        val (owner, id) = row.key.split('_')
+        val access = row.accessKey?.takeIf(accessKey::matches)
+        return withToken(cookie, userAgent) { token ->
+            parseAddedVkAudio(call("audio.add",
+                listOfNotNull("owner_id" to owner, "audio_id" to id, access?.let { "access_key" to it }).toMap(), token, userAgent))
+        }
+    }
+
+    /** Takes the copy under [key] out of My Music. */
+    fun delete(key: String, access: String?, cookie: String?, userAgent: String) {
+        if (!trackKey.matches(key)) throw IOException("Invalid VK track key")
+        val (owner, id) = key.split('_')
+        withToken(cookie, userAgent) { token ->
+            val response = post("$apiOrigin/method/audio.delete?$apiQuery", listOfNotNull("owner_id" to owner, "audio_id" to id,
+                access?.takeIf(accessKey::matches)?.let { "access_key" to it }, "access_token" to token).toMap(), userAgent)
+            checkApiError(response)
+            if (!vkAudioDeleted(response.opt("response"), key)) throw IOException("VK did not delete the track")
+        }
+    }
+
+    /** Puts the copy under [key], just taken out of My Music, back at its place, as the plus of the VK website does. */
+    fun restore(key: String, cookie: String?, userAgent: String) {
+        if (!trackKey.matches(key)) throw IOException("Invalid VK track key")
+        val (owner, id) = key.split('_')
+        withToken(cookie, userAgent) { token ->
+            if (!vkAudioRestored(call("audio.restore", mapOf("owner_id" to owner, "audio_id" to id), token, userAgent), key)) {
+                throw IOException("VK did not restore the track")
+            }
         }
     }
 
@@ -204,6 +265,7 @@ internal class VkMusicListClient {
         private const val apiQuery = "v=$apiVersion&client_id=$clientId&vk_platform=mvk"
         // One request covers about an hour of the mix, so the stream rarely asks VK for more.
         private const val mixBatch = 20
+        private const val playlistPage = 200
         private val trackKey = Regex("-?\\d+_\\d+")
         private val accessKey = Regex("[a-zA-Z0-9]{1,100}")
         private val librarySection = Regex("[?&]section=my(?:&|$)")
@@ -211,6 +273,28 @@ internal class VkMusicListClient {
 }
 
 private class VkListTokenExpired : IOException()
+
+private val playlistKey = Regex("-?\\d+_\\d+(?:_[a-zA-Z0-9]{1,100})?")
+
+/**
+ * Playlists of `audio.getPlaylists`. One the account added from someone else opens through its `original`, which holds
+ * the tracks; the cover is the playlist's own picture or the first one VK puts together from its tracks.
+ */
+internal fun parseVkPlaylists(items: JSONArray): List<VkPlaylist> = buildList {
+    for (index in 0 until items.length().coerceAtMost(100)) {
+        val item = items.optJSONObject(index) ?: continue
+        val original = item.optJSONObject("original")
+        val owner = (original ?: item).optLong("owner_id")
+        val id = original?.optLong("playlist_id") ?: item.optLong("id")
+        val key = listOf(owner.toString(), id.toString(), (original ?: item).optString("access_key"))
+            .filter(String::isNotEmpty).joinToString("_")
+        val title = item.optString("title").trim()
+        if (owner == 0L || id <= 0L || title.isBlank() || !playlistKey.matches(key)) continue
+        val photo = item.optJSONObject("photo") ?: item.optJSONArray("thumbs")?.optJSONObject(0)
+        val cover = photo?.optString("photo_300")?.takeIf { it.startsWith("https://") && it.length <= 2048 }
+        add(VkPlaylist(key, title.take(300), item.optInt("count").coerceAtLeast(0), cover))
+    }
+}
 
 internal fun parseLibraryPage(response: JSONObject, block: JSONObject, cursor: VkCursor?): VkListPage {
     val offset = cursor?.offset ?: 0
@@ -233,6 +317,25 @@ internal fun parseVkTrackIds(items: JSONArray): Map<String, Long> = buildMap {
         if (owner != 0L && id > 0L) put(owner.toString() + "_" + id, trackId)
     }
 }
+
+/** The key of the copy `audio.add` put in My Music; since API 5.289 VK answers with the new owner and id of each track. */
+internal fun parseAddedVkAudio(response: JSONObject): String {
+    val items = response.getJSONArray("items")
+    val added = items.getJSONObject(0)
+    val owner = added.getLong("new_owner_id")
+    val id = added.getLong("new_audio_id")
+    if (items.length() != 1 || response.optInt("errors_count") != 0 || owner == 0L || id <= 0L) {
+        throw IOException("VK did not add the track")
+    }
+    return owner.toString() + "_" + id
+}
+
+/** `audio.delete` answers 1, or since API 5.289 lists the keys it took out. */
+/** VK answers a restore with the audio it brought back. */
+internal fun vkAudioRestored(response: JSONObject, key: String): Boolean = "${response.optLong("owner_id")}_${response.optLong("id")}" == key
+
+internal fun vkAudioDeleted(response: Any?, key: String): Boolean = response == 1 ||
+    (response as? JSONObject)?.optJSONArray("audio_ids")?.let { ids -> (0 until ids.length()).any { ids.optString(it) == key } } == true
 
 internal fun orderVkLibraryRows(keys: List<String>, rows: Map<String, MusicRow>, offset: Int = 0): List<MusicRow> =
     keys.mapNotNull { rows[it.split('_', limit = 3).take(2).joinToString("_")] }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -15,8 +17,12 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -40,11 +46,10 @@ internal fun downloadsSummary(context: Context, count: Int, bytes: Long?): Strin
     else tracksCount(count) + (bytes?.let { " · " + Formatter.formatShortFileSize(context, it) } ?: "")
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
 internal fun SettingsScreen(
     diagnostic: suspend () -> String?,
-    theme: String,
-    onTheme: (String) -> Unit,
+    appearance: String,
+    onAppearance: () -> Unit,
     equalizer: EqualizerSettings,
     onEqualizer: () -> Unit,
     downloads: String,
@@ -53,6 +58,8 @@ internal fun SettingsScreen(
     onAutoDownload: (Boolean) -> Unit,
     canClearDownloads: Boolean,
     onClearDownloads: () -> Unit,
+    vkPlaylists: Boolean,
+    onVkPlaylists: (Boolean) -> Unit,
     canClearCache: Boolean,
     onClearCache: () -> Unit,
     canSignOut: Boolean,
@@ -65,71 +72,123 @@ internal fun SettingsScreen(
     updateEnabled: Boolean,
     onUpdate: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(barsPadding(bottom = 16.dp))) {
         if (BuildConfig.DEBUG) {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             val status = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("Запустить") }
             SettingsSection("Тестирование")
-            SettingRow(AppIcons.Refresh, "Проверка музыки", status.value, Modifier.clickable(enabled = status.value != "Проверка…") {
-                status.value = "Проверка…"
-                scope.launch { status.value = diagnostic() ?: "Нет сессии" }
-            })
+            SettingsGroup {
+                SettingRow(AppIcons.Refresh, "Проверка музыки", status.value, Modifier.clickable(enabled = status.value != "Проверка…") {
+                    status.value = "Проверка…"
+                    scope.launch { status.value = diagnostic() ?: "Нет сессии" }
+                })
+            }
         }
         SettingsSection("Внешний вид")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-            THEMES.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = theme == option,
-                    onClick = { onTheme(option) },
-                    shape = SegmentedButtonDefaults.itemShape(index, THEMES.size),
-                    icon = {},
-                ) { Text(option, maxLines = 1) }
-            }
+        SettingsGroup {
+            SettingRow(AppIcons.DarkMode, "Оформление", appearance, Modifier.clickable(role = Role.Button, onClick = onAppearance))
         }
 
         SettingsSection("Воспроизведение")
-        SettingRow(AppIcons.Tune, "Эквалайзер", if (equalizer.enabled) equalizer.preset ?: "Своя настройка" else "Выключен",
-            Modifier.clickable(role = Role.Button, onClick = onEqualizer))
+        SettingsGroup {
+            SettingRow(AppIcons.Tune, "Эквалайзер", if (equalizer.enabled) equalizer.preset ?: "Своя настройка" else "Выключен",
+                Modifier.clickable(role = Role.Button, onClick = onEqualizer))
+        }
 
         SettingsSection("Загрузки")
-        SettingRow(AppIcons.Download, "Загруженные треки", downloads, Modifier.clickable(role = Role.Button, onClick = onDownloads))
-        SettingRow(
-            AppIcons.Downloading,
-            "Скачивать при прослушивании",
-            "Треки из «Моей музыки» сохраняются на телефон, пока играют",
-            Modifier.toggleable(autoDownload, role = Role.Switch, onValueChange = onAutoDownload),
-        ) { Switch(autoDownload, null) }
-        SettingRow(AppIcons.Delete, "Удалить все загрузки", null,
-            Modifier.clickable(enabled = canClearDownloads, role = Role.Button, onClick = onClearDownloads),
-            enabled = canClearDownloads)
+        SettingsGroup {
+            SettingRow(AppIcons.Download, "Загруженные треки", downloads, Modifier.clickable(role = Role.Button, onClick = onDownloads))
+            SettingRow(
+                AppIcons.Downloading,
+                "Скачивать при прослушивании",
+                "Треки из «Моей музыки» и плейлистов сохраняются на телефон, пока играют",
+                Modifier.toggleable(autoDownload, role = Role.Switch, onValueChange = onAutoDownload),
+            ) { Switch(autoDownload, null) }
+            SettingRow(AppIcons.Delete, "Удалить все загрузки", null,
+                Modifier.clickable(enabled = canClearDownloads, role = Role.Button, onClick = onClearDownloads),
+                enabled = canClearDownloads)
+        }
 
-        SettingsSection("Аккаунт")
-        SettingRow(AppIcons.Refresh, "Сбросить кэш списков",
-            if (yandexEnabled) "Списки VK и Яндекс Музыки загрузятся заново" else "«Моя музыка» и чарт заново загрузятся из VK",
-            Modifier.clickable(enabled = canClearCache, role = Role.Button, onClick = onClearCache), enabled = canClearCache)
-        SettingRow(AppIcons.Logout, "Выйти из аккаунта VK", null,
-            Modifier.clickable(enabled = canSignOut, role = Role.Button, onClick = onSignOut), enabled = canSignOut)
+        SettingsSection("VK")
+        SettingsGroup {
+            SettingRow(
+                AppIcons.MusicNote,
+                "Показывать плейлисты",
+                "Плейлисты аккаунта над треками «Моей музыки»",
+                Modifier.toggleable(vkPlaylists, role = Role.Switch, onValueChange = onVkPlaylists),
+            ) { Switch(vkPlaylists, null) }
+            SettingRow(AppIcons.Refresh, "Сбросить кэш списков",
+                if (yandexEnabled) "Списки VK и Яндекс Музыки загрузятся заново" else "«Моя музыка» и чарт заново загрузятся из VK",
+                Modifier.clickable(enabled = canClearCache, role = Role.Button, onClick = onClearCache), enabled = canClearCache)
+            SettingRow(AppIcons.Logout, "Выйти из аккаунта VK", null,
+                Modifier.clickable(enabled = canSignOut, role = Role.Button, onClick = onSignOut), enabled = canSignOut)
+        }
 
         SettingsSection("Яндекс Музыка")
-        SettingRow(
-            AppIcons.MusicNote,
-            "Яндекс Музыка",
-            "Поиск, Моя волна, «Мне нравится» и плейлисты рядом с VK",
-            Modifier.toggleable(yandexEnabled, role = Role.Switch, onValueChange = onYandexEnabled),
-        ) { Switch(yandexEnabled, null) }
-        if (yandexEnabled) {
-            // The account line is the sign-out button once signed in.
+        SettingsGroup {
             SettingRow(
-                if (yandexAccount != null) AppIcons.Logout else AppIcons.FavoriteBorder,
-                if (yandexAccount != null) "Выйти из Яндекс Музыки" else "Войти в Яндекс Музыку",
-                yandexAccount ?: "Для прослушивания нужна подписка Плюс",
-                Modifier.clickable(role = Role.Button, onClick = onYandexAccount),
-            )
+                AppIcons.MusicNote,
+                "Яндекс Музыка",
+                "Поиск, Моя волна, «Мне нравится» и плейлисты рядом с VK",
+                Modifier.toggleable(yandexEnabled, role = Role.Switch, onValueChange = onYandexEnabled),
+            ) { Switch(yandexEnabled, null) }
+            if (yandexEnabled) {
+                // The account line is the sign-out button once signed in.
+                SettingRow(
+                    if (yandexAccount != null) AppIcons.Logout else AppIcons.FavoriteBorder,
+                    if (yandexAccount != null) "Выйти из Яндекс Музыки" else "Войти в Яндекс Музыку",
+                    yandexAccount ?: "Для прослушивания нужна подписка Плюс",
+                    Modifier.clickable(role = Role.Button, onClick = onYandexAccount),
+                )
+            }
         }
 
         SettingsSection("О приложении")
-        SettingRow(AppIcons.Update, updateLabel, "Версия ${BuildConfig.VERSION_NAME}",
-            Modifier.clickable(enabled = updateEnabled, role = Role.Button, onClick = onUpdate), enabled = updateEnabled)
+        SettingsGroup {
+            SettingRow(AppIcons.Update, updateLabel, "Версия ${BuildConfig.VERSION_NAME}",
+                Modifier.clickable(enabled = updateEnabled, role = Role.Button, onClick = onUpdate), enabled = updateEnabled)
+        }
+    }
+}
+
+/** The look of the app: its theme, light or dark colors and the accent color. */
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun AppearanceScreen(
+    style: AppStyle,
+    onStyle: (AppStyle) -> Unit,
+    theme: String,
+    onTheme: (String) -> Unit,
+    accent: Accent,
+    onAccent: (Accent) -> Unit,
+) {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val tabs = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(barsPadding(bottom = 16.dp))) {
+        SettingsSection("Тема")
+        GlassTabs(AppStyle.entries.map { it.title }, style.ordinal, { onStyle(AppStyle.entries[it]) }, tabs)
+        SettingsSection("Цветовая схема")
+        GlassTabs(THEMES, THEMES.indexOf(theme).coerceAtLeast(0), { onTheme(THEMES[it]) }, tabs)
+        SettingsSection("Акцентный цвет")
+        FlowRow(
+            Modifier.padding(horizontal = 20.dp, vertical = 4.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Accent.entries.forEach { option ->
+                val color = if (dark) option.dark else option.light
+                Box(
+                    Modifier.size(48.dp).clip(CircleShape).background(color)
+                        .selectable(option == accent, role = Role.RadioButton) { onAccent(option) }
+                        .semantics { contentDescription = option.title },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (option == accent) Icon(AppIcons.Check, null, tint = if (color.luminance() > 0.36f) Color.Black else Color.White)
+                }
+            }
+        }
+        Text(accent.title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -137,6 +196,16 @@ internal fun SettingsScreen(
 private fun SettingsSection(title: String) {
     Text(title, Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+}
+
+/** The rows of a section; the glass style sets them on a pane of glass. */
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    if (LocalGlass.current) {
+        Glass(Modifier.padding(horizontal = 12.dp).fillMaxWidth(), MaterialTheme.shapes.extraLarge) { Column(content = content) }
+    } else {
+        Column(content = content)
+    }
 }
 
 @Composable

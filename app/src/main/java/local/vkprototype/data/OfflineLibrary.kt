@@ -17,8 +17,11 @@ internal data class OfflineTrack(val key: String, val title: String, val artist:
     val cover: File? get() = File(audio.parentFile, "cover").takeIf(File::isFile)
 }
 
+/** «Загрузки» keep each track in a subfolder of its own, with the audio, its details and the cover. */
+internal fun downloadsFolder(context: Context) = File(context.noBackupFilesDir, "music")
+
 internal class OfflineLibrary(private val folder: File) {
-    constructor(context: Context) : this(File(context.noBackupFilesDir, "music"))
+    constructor(context: Context) : this(downloadsFolder(context))
 
     suspend fun readAtStartup(): List<OfflineTrack> = withContext(Dispatchers.IO) {
         val files = folder.listFiles().orEmpty()

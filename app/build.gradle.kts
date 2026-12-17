@@ -15,8 +15,8 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.4.0"
+        versionCode = 17
+        versionName = "0.5.0"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }
 
@@ -51,12 +51,20 @@ kotlin {
 
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    // Tracks VK gives only as HLS or a DASH stream in parts: the player picks these up by the link's type.
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-dash:1.8.0")
+    // The media browser of Android Auto: the platform one has no search, which the car asks through this library.
+    implementation("androidx.media:media:1.7.0")
+    // The settings screen behind the gear of Android Auto: the only way the car gives an app a switch that turns in place.
+    implementation("androidx.car.app:app:1.8.0")
     implementation(platform("androidx.compose:compose-bom:2025.12.00"))
     implementation("androidx.activity:activity-compose:1.12.2")
     implementation("androidx.webkit:webkit:1.16.0")
-    implementation("com.github.Edsuns.AdblockAndroid:adblock-client:v0.9.1")
     implementation("androidx.datastore:datastore-preferences:1.2.0")
     implementation("androidx.compose.material3:material3")
+    // Background blur of the glass panes: Compose has no blur of what lies behind a layout. Haze 2 needs Compose 1.12.
+    implementation("dev.chrisbanes.haze:haze:1.7.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

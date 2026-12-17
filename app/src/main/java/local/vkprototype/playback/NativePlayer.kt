@@ -8,6 +8,7 @@ import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import local.vkprototype.vkweb.MusicRow
+import local.vkprototype.vkweb.VkManifest
 import local.vkprototype.vkweb.VkStream
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,8 +79,8 @@ internal class NativePlayer(
         prepare(item.title, item.artist, item, null, coverUrl, start)
 
     /** [whole] fetches the full track at once for auto-download, which then copies it from the stream cache. */
-    fun stream(row: MusicRow, source: VkStream, start: Boolean, mix: Boolean, whole: Boolean) {
-        prepare(row.title, row.artist, null, source, row.cover, start, mix, whole, row.key)
+    fun stream(row: MusicRow, source: VkStream, start: Boolean, whole: Boolean) {
+        prepare(row.title, row.artist, null, source, row.cover, start, whole, row.key)
         if (engine != null) streaming = row.key to source
     }
 
@@ -103,7 +105,7 @@ internal class NativePlayer(
 
     private fun prepare(
         title: String, artist: String, file: OfflineTrack?, stream: VkStream?,
-        coverUrl: String?, start: Boolean, mix: Boolean = false, whole: Boolean = false, key: String = "",
+        coverUrl: String?, start: Boolean, whole: Boolean = false, key: String = "",
     ) {
         releaseEngine()
         error = null
@@ -113,11 +115,10 @@ internal class NativePlayer(
         track = file
         try {
             val builder = ExoPlayer.Builder(context)
-            if (mix) {
-                val meter = StreamBass()
-                bass = meter
-                builder.setRenderersFactory(meter.renderers(context))
-            }
+            // Every track feeds the bass meter, so the lights of the main screen follow whatever plays.
+            val meter = StreamBass()
+            bass = meter
+            builder.setRenderersFactory(meter.renderers(context))
             val item = if (stream == null) MediaItem.fromUri(Uri.fromFile(requireNotNull(file).audio)) else {
                 builder.setMediaSourceFactory(DefaultMediaSourceFactory(audioSource(context, stream)))
                 // Playback still starts after a few seconds of audio while the rest keeps coming.
@@ -128,6 +129,10 @@ internal class NativePlayer(
                 streamItem(key, stream)
             }
             val player = builder.build()
+            // Saving joins the parts of the lowest bitrate, so the player takes the same and they come from the cache.
+            if (stream?.manifest != null) {
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setForceLowestBitrate(true).build()
+            }
             engine = player
             player.setAudioAttributes(AudioAttributes.DEFAULT, true)
             player.setWakeMode(if (stream == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
@@ -178,7 +183,8 @@ internal class NativePlayer(
 
     private fun repeatMode() = if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
-    fun command(command: VkPlayerCommand, percent: Int) {
+    /** [permille] is where [VkPlayerCommand.SEEK] goes, in tenths of a percent of the track: a whole percent is seconds. */
+    fun command(command: VkPlayerCommand, permille: Int) {
         when (command) {
             VkPlayerCommand.PLAY, VkPlayerCommand.PLAY_FIRST -> resume()
             VkPlayerCommand.TOGGLE_PLAYBACK -> if (engine?.playWhenReady == true) engine?.pause() else resume()
@@ -186,7 +192,7 @@ internal class NativePlayer(
             VkPlayerCommand.PREVIOUS -> move(-1, true, shuffle)
             VkPlayerCommand.NEXT -> move(1, true, shuffle)
             VkPlayerCommand.SEEK -> engine?.takeIf { ready }?.let {
-                it.seekTo(it.duration * percent.coerceIn(0, 100) / 100)
+                it.seekTo(it.duration * permille.coerceIn(0, 1000) / 1000)
             }
         }
     }
@@ -201,6 +207,13 @@ internal class NativePlayer(
 
     /** Where playback is now, in milliseconds, for visuals that follow the music; 0 before the track is ready. */
     fun position(): Int = engine?.takeIf { ready }?.currentPosition?.toInt() ?: 0
+
+    /** Where playback is now as a share of the track, for the seek bars to read every frame; null until the length is known. */
+    fun progress(): Float? {
+        val player = engine?.takeIf { ready } ?: return null
+        val duration = player.duration.takeIf { it > 0 } ?: return null
+        return player.currentPosition.coerceIn(0, duration).toFloat() / duration
+    }
 
     fun stop() {
         releaseEngine()
@@ -244,8 +257,9 @@ internal class NativePlayer(
 
     fun fail() {
         stop()
-        onFailure()
+        // Set first: a queue that skips the track starts the next one, which clears it.
         error = "Не удалось воспроизвести трек"
+        onFailure()
     }
 
     private fun refresh() {
@@ -270,7 +284,12 @@ internal fun streamKey(key: String, stream: VkStream) = "$key:${stream.duration}
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun streamItem(key: String, stream: VkStream): MediaItem =
-    MediaItem.Builder().setUri(stream.uri.toString()).setCustomCacheKey(streamKey(key, stream)).build()
+    MediaItem.Builder().setUri(stream.uri.toString()).setCustomCacheKey(streamKey(key, stream))
+        .setMimeType(when (stream.manifest) {
+            VkManifest.HLS -> MimeTypes.APPLICATION_M3U8
+            VkManifest.DASH -> MimeTypes.APPLICATION_MPD
+            null -> null
+        }).build()
 
 /** Streamed audio stays on disk for a while, so saving or replaying a track does not download it again. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -285,7 +304,7 @@ internal object StreamCache {
 
 /** Network audio through the stream cache. Only [VkStream.hosts] may serve it, also after a redirect. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()) =
+internal fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()) =
     CacheDataSource.Factory().setCache(StreamCache.get(context))
         .setUpstreamDataSourceFactory(http.setUserAgent(stream.userAgent).let { factory ->
             DataSource.Factory { AllowedHostSource(factory.createDataSource(), stream.hosts) }
@@ -313,6 +332,7 @@ private class AllowedHostSource(private val upstream: DataSource, private val ho
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal suspend fun copyStream(context: Context, key: String, stream: VkStream, target: File, limit: Long): Long =
     withContext(Dispatchers.IO) {
+        if (stream.manifest != null) return@withContext joinParts(context, stream, target, limit)
         val http = DefaultHttpDataSource.Factory().setContentTypePredicate { type ->
             type.startsWith("audio/") || type.startsWith("application/octet-stream")
         }
