@@ -63,8 +63,13 @@ internal suspend fun downloadReleaseApk(
 ): File = withContext(Dispatchers.IO) {
     val directory = File(context.cacheDir, "updates")
     directory.mkdirs()
-    val partial = File.createTempFile("update-", ".apk", directory)
     val apk = File(directory, "vk-music.apk")
+    fun File.isRelease() = context.packageManager.getPackageArchiveInfo(path, 0)?.let {
+        it.packageName == context.packageName && PackageInfoCompat.getLongVersionCode(it) == release.code.toLong()
+    } == true
+    // An update put off on an earlier visit is already here, checked when it was downloaded.
+    if (apk.isRelease()) return@withContext apk
+    val partial = File.createTempFile("update-", ".apk", directory)
     try {
         val url = URI("https://github.com/$repository/releases/download/v${release.name}/vk-music.apk").toURL()
         val connection = url.openConnection() as HttpURLConnection
@@ -81,10 +86,7 @@ internal suspend fun downloadReleaseApk(
             connection.disconnect()
         }
 
-        val info = context.packageManager.getPackageArchiveInfo(partial.path, 0)
-        if (info == null || info.packageName != context.packageName ||
-            PackageInfoCompat.getLongVersionCode(info) != release.code.toLong()
-        ) throw IOException("Update APK does not match the release")
+        if (!partial.isRelease()) throw IOException("Update APK does not match the release")
 
         ensureActive()
         Files.move(partial.toPath(), apk.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

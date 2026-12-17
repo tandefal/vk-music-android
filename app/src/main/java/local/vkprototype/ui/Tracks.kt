@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.cachedTrackArtwork
 import local.vkprototype.data.loadTrackArtwork
@@ -185,7 +185,6 @@ internal fun TrackRow(
 internal fun MusicList(
     source: MusicSource,
     rows: List<MusicRow>,
-    query: String,
     player: OnlinePlayer?,
     currentKey: String?,
     actionPending: Boolean,
@@ -199,9 +198,8 @@ internal fun MusicList(
     onRowClick: (row: MusicRow, current: Boolean) -> Unit,
     menu: @Composable ColumnScope.(row: MusicRow, close: () -> Unit) -> Unit,
 ) {
-    var count by rememberSaveable(source, query) { mutableIntStateOf(25) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
-        itemsIndexed(rows.take(count), key = { _, row -> "${row.index}-${row.key}" }) { index, row ->
+        itemsIndexed(rows, key = { _, row -> "${row.index}-${row.key}" }) { index, row ->
             val current = row.key == currentKey
             TrackRow(
                 row.title, row.artist, row.cover, null, current, current && player?.playing == true,
@@ -214,25 +212,29 @@ internal fun MusicList(
                 enabled = !actionPending,
             ) { close -> menu(this, row, close) }
         }
-        if (count < rows.size || hasMore) {
+        if (hasMore) {
             item(key = "more") {
-                // Only the page the user asked for shows its progress or error; shown rows stay as they are.
-                val waiting = count >= rows.size
+                // The end of the list in sight asks for the next page, again once a load in its way is over. After an error
+                // it waits for «Повторить», so VK gets no stream of retries.
+                val load by rememberUpdatedState(loadMore)
+                LaunchedEffect(rows.size, loadingMore, moreFailed, actionPending) {
+                    while (!loadingMore && !moreFailed && !actionPending) {
+                        load()
+                        delay(1_000)
+                    }
+                }
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        waiting && loadingMore -> CircularProgressIndicator(
-                            Modifier.padding(12.dp).size(24.dp).semantics { contentDescription = "Загружаем ещё" },
-                            strokeWidth = 2.dp,
-                        )
-                        waiting && moreFailed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (moreFailed) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Не удалось загрузить", style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             TextButton(enabled = !actionPending, onClick = loadMore) { Text("Повторить") }
                         }
-                        else -> TextButton(enabled = !actionPending, onClick = {
-                            if (count >= rows.size) loadMore()
-                            count += 25
-                        }) { Text("Показать ещё") }
+                    } else {
+                        CircularProgressIndicator(
+                            Modifier.padding(12.dp).size(24.dp).semantics { contentDescription = "Загружаем ещё" },
+                            strokeWidth = 2.dp,
+                        )
                     }
                 }
             }

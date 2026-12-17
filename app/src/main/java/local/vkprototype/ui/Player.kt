@@ -104,7 +104,7 @@ internal fun MiniPlayer(
         Column(
             Modifier.fillMaxWidth()
                 .clickable(onClickLabel = "Открыть плеер", onClick = onOpen)
-                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = if (player.position != null) 0.dp else 10.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
@@ -130,8 +130,9 @@ internal fun MiniPlayer(
                 IconButton(onClick = onNext) { Icon(AppIcons.SkipNext, "Следующий трек", Modifier.size(28.dp)) }
             }
             // Seeks like the bar of the full player; a node of its own for screen readers, apart from the tap that opens the player.
-            if (player.position != null) WaveSlider(
-                player.position, progress, onSeek, player.playing, sounding, pulse,
+            // It stands while the track loads too, so the bar does not grow taller once the track is ready.
+            WaveSlider(
+                player.position ?: 0f, progress, onSeek, player.playing, sounding, pulse,
                 Modifier.fillMaxWidth().padding(end = 8.dp).height(32.dp).semantics(mergeDescendants = true) {},
                 enabled = player.canSeek, buffered = player.buffered, compact = true,
             )

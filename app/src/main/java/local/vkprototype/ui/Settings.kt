@@ -71,6 +71,8 @@ internal fun SettingsScreen(
     updateLabel: String,
     updateEnabled: Boolean,
     onUpdate: () -> Unit,
+    autoUpdate: Boolean,
+    onAutoUpdate: (Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(barsPadding(bottom = 16.dp))) {
         if (BuildConfig.DEBUG) {
@@ -145,6 +147,12 @@ internal fun SettingsScreen(
 
         SettingsSection("О приложении")
         SettingsGroup {
+            SettingRow(
+                AppIcons.Downloading,
+                "Автообновление",
+                "Новая версия скачивается сама при входе в приложение и предлагается к установке",
+                Modifier.toggleable(autoUpdate, role = Role.Switch, onValueChange = onAutoUpdate),
+            ) { Switch(autoUpdate, null) }
             SettingRow(AppIcons.Update, updateLabel, "Версия ${BuildConfig.VERSION_NAME}",
                 Modifier.clickable(enabled = updateEnabled, role = Role.Button, onClick = onUpdate), enabled = updateEnabled)
         }
@@ -161,6 +169,8 @@ internal fun AppearanceScreen(
     onTheme: (String) -> Unit,
     accent: Accent,
     onAccent: (Accent) -> Unit,
+    hideTabLabels: Boolean,
+    onHideTabLabels: (Boolean) -> Unit,
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val tabs = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
@@ -189,6 +199,15 @@ internal fun AppearanceScreen(
         }
         Text(accent.title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SettingsSection("Меню")
+        SettingsGroup {
+            SettingRow(
+                AppIcons.Home,
+                "Скрывать подписи",
+                "На вкладках внизу останутся только значки",
+                Modifier.toggleable(hideTabLabels, role = Role.Switch, onValueChange = onHideTabLabels),
+            ) { Switch(hideTabLabels, null) }
+        }
     }
 }
 

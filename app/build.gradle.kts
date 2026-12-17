@@ -15,8 +15,8 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.5.0"
+        versionCode = 18
+        versionName = "0.5.1"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }
 

@@ -11,6 +11,10 @@ internal val themeKey = stringPreferencesKey("theme")
 // The look of the app: the name of its style and of its accent color.
 internal val styleKey = stringPreferencesKey("style")
 internal val accentKey = stringPreferencesKey("accent")
+// Whether the tabs at the bottom show only their icons.
+internal val hideTabLabelsKey = booleanPreferencesKey("hide_tab_labels")
+// Whether a new release downloads by itself and waits in a bar at the bottom to be installed.
+internal val autoUpdateKey = booleanPreferencesKey("auto_update")
 // Whether «Моя музыка» of VK shows the playlists of the account above its tracks.
 internal val vkPlaylistsKey = booleanPreferencesKey("vk_playlists")
 internal val autoDownloadKey = booleanPreferencesKey("auto_download")

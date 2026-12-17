@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +70,7 @@ import androidx.lifecycle.withResumed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import local.vkprototype.BuildConfig
@@ -80,7 +82,9 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import local.vkprototype.data.accentKey
 import local.vkprototype.data.autoDownloadKey
+import local.vkprototype.data.autoUpdateKey
 import local.vkprototype.data.downloadReleaseApk
+import local.vkprototype.data.hideTabLabelsKey
 import local.vkprototype.data.mixLabelKey
 import local.vkprototype.data.mixOptionsKey
 import local.vkprototype.data.readLatestRelease
@@ -118,18 +122,22 @@ private enum class Section(val title: String, val icon: ImageVector, val source:
 // Tabs showing Yandex Music get their own content, so their lists and scroll positions never mix with the VK ones.
 private val yandexTabs = Section.entries.map { it.name + ":ym" }
 
+private const val EXIT_HINT = "Нажмите «Назад» ещё раз, чтобы закрыть приложение"
+
 @Composable
 internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val uiContext = LocalContext.current
     val context = uiContext.applicationContext
-    val preferences by remember(context) { context.settingsStore.data.catch { emit(emptyPreferences()) } }
-        .collectAsState(emptyPreferences())
+    val savedSettings = remember(context) { context.settingsStore.data.catch { emit(emptyPreferences()) } }
+    val preferences by savedSettings.collectAsState(emptyPreferences())
     val theme = preferences[themeKey] ?: "Системная"
-    val style = AppStyle.entries.find { it.name == preferences[styleKey] } ?: AppStyle.STANDARD
+    val style = AppStyle.entries.find { it.name == preferences[styleKey] } ?: AppStyle.GLASS
     val accent = Accent.entries.find { it.name == preferences[accentKey] } ?: Accent.BLUE
     val glass = style == AppStyle.GLASS
-    val vkPlaylistsOn = preferences[vkPlaylistsKey] == true
+    val hideTabLabels = preferences[hideTabLabelsKey] == true
+    val vkPlaylistsOn = preferences[vkPlaylistsKey] != false
     val autoDownload = preferences[autoDownloadKey] == true
+    val autoUpdate = preferences[autoUpdateKey] != false
     val yandexOn = preferences[yandexEnabledKey] == true
     val showYandex = yandexOn && preferences[yandexSelectedKey] == true
     val scope = rememberCoroutineScope()
@@ -174,6 +182,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     var vkPlaylist by rememberSaveable { mutableStateOf("") }
     var yandexLoginOpen by rememberSaveable { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // Service notices cannot be cleared from here, so shown ones are hidden until all notices are gone.
+    val dismissed = remember { mutableStateListOf<String>() }
     var pendingRemoval by remember(session) { mutableStateOf<MusicRow?>(null) }
     var pendingOfflineRemoval by remember { mutableStateOf<OfflineTrack?>(null) }
     var generation by remember { mutableIntStateOf(0) }
@@ -182,6 +192,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
 
     var downloadProgress by remember { mutableStateOf<Int?>(null) }
     var updateApkPath by rememberSaveable { mutableStateOf<String?>(null) }
+    // «Позже» hides the bar of a downloaded update until the app is opened again.
+    var updateLater by remember { mutableStateOf(false) }
     val section = if (favoritesSelected) Section.DOWNLOADS else Section.entries.first { it.source == source }
 
     fun openUpdateInstaller() {
@@ -264,6 +276,40 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         checkingRelease = false
                     }
                 }
+            }
+        }
+    }
+
+    // With auto-update on, each visit looks for a release and downloads it quietly; the bar at the bottom then offers it.
+    fun updateQuietly() {
+        if (checkingRelease || downloadProgress != null || updateApkPath != null) return
+        checkingRelease = true
+        scope.launch {
+            // Offline or a broken release: the next visit tries again, and the settings still offer the update by hand.
+            try {
+                val release = availableRelease ?: readLatestRelease(BuildConfig.RELEASE_REPOSITORY)
+                    .takeIf { it.code > BuildConfig.VERSION_CODE } ?: return@launch
+                availableRelease = release
+                checkingRelease = false
+                downloadProgress = -1
+                updateApkPath = downloadReleaseApk(context, BuildConfig.RELEASE_REPOSITORY, release) { downloadProgress = it }.path
+            } catch (_: IOException) {
+            } catch (_: JSONException) {
+            } finally {
+                checkingRelease = false
+                downloadProgress = null
+            }
+        }
+    }
+
+    LaunchedEffect(autoUpdate) {
+        // A test build has a package of its own, which the release cannot update.
+        if (!autoUpdate || BuildConfig.DEBUG) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // The first frames do not see the saved settings yet, so the stored switch decides.
+            if (savedSettings.first()[autoUpdateKey] != false) {
+                updateLater = false
+                updateQuietly()
             }
         }
     }
@@ -418,7 +464,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
     }
 
-    BackHandler(yandexLoginOpen || showPlayer || settingsOpen || favoritesSelected || loginInProgress) {
+    // On a tab the first Back only warns, so a habitual swipe does not close the app; while the warning shows, Android takes Back.
+    BackHandler(yandexLoginOpen || showPlayer || settingsOpen || favoritesSelected || loginInProgress || notice != EXIT_HINT) {
         when {
             yandexLoginOpen -> yandexLoginOpen = false
             showPlayer -> fullPlayer(false)
@@ -426,6 +473,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
             settingsOpen -> settingsOpen = false
             favoritesSelected -> select(source)
             loginInProgress -> session?.cancelLogin()
+            else -> {
+                dismissed -= EXIT_HINT
+                notice = EXIT_HINT
+            }
         }
     }
 
@@ -443,7 +494,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
 
     val downloadsSize by produceState<Long?>(null, favorites) {
         value = withContext(Dispatchers.IO) {
-            favorites.sumOf { track -> track.audio.parentFile?.walk()?.filter(File::isFile)?.sumOf(File::length) ?: 0L }
+            // A track folder holds only files. One deleted meanwhile lists as null and counts as empty, where a walk crashed.
+            favorites.sumOf { track -> track.audio.parentFile?.listFiles()?.sumOf(File::length) ?: 0L }
         }
     }
     val downloads = downloadsSummary(context, favorites.size, downloadsSize)
@@ -548,8 +600,6 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
 
     val message = notice ?: owner?.offlineNotice ?: nativePlayer?.error
-    // Service notices cannot be cleared from here, so shown ones are hidden until all notices are gone.
-    val dismissed = remember { mutableStateListOf<String>() }
     LaunchedEffect(message) {
         if (message == null) {
             dismissed.clear()
@@ -565,8 +615,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val screenHaze = rememberHazeState()
     // The mini player and the tabs: below the content in the standard style, panes of glass over it in the glass style.
     val bottomBars: @Composable ColumnScope.() -> Unit = {
-        AnimatedVisibility(player != null && !mixHero, enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()) {
+        // Held by its top edge, the whole bar slides down behind the tabs, and the next track's bar rises from behind them.
+        AnimatedVisibility(player != null && !mixHero, enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()) {
             shownPlayer?.let { mini ->
                 val swipe = rememberSwipeToDismissBoxState()
                 // A track started while the swiped bar is still leaving brings the bar back.
@@ -594,7 +645,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
         if (!glass) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         GlassBar(glass, screenHaze, RoundedCornerShape(32.dp)) {
-            NavigationBar(containerColor = if (glass) Color.Transparent else MaterialTheme.colorScheme.surface, tonalElevation = 0.dp,
+            // Icons alone need less height than the 80 dp of a bar with labels.
+            NavigationBar(if (hideTabLabels) Modifier.height(64.dp) else Modifier,
+                containerColor = if (glass) Color.Transparent else MaterialTheme.colorScheme.surface, tonalElevation = 0.dp,
                 windowInsets = WindowInsets(0)) {
                 Section.entries.forEach { item ->
                     val selected = !settingsOpen && section == item
@@ -615,15 +668,16 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                             if (item == Section.SEARCH && source == MusicSource.SEARCH && draft.isEmpty()) focusSearch = true
                         },
                         icon = {
-                            Icon(item.icon, null, Modifier.graphicsLayer {
+                            // Without its label the icon names the tab for screen readers.
+                            Icon(item.icon, item.title.takeIf { hideTabLabels }, Modifier.graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
                             })
                         },
-                        label = {
+                        label = if (hideTabLabels) null else ({
                             Text(item.title, maxLines = if (item == Section.COLLECTION) 2 else 1,
                                 textAlign = TextAlign.Center)
-                        },
+                        }),
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.primary,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -757,6 +811,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                             style, { savePreference(styleKey, it.name) },
                                             theme, { savePreference(themeKey, it) },
                                             accent, { savePreference(accentKey, it.name) },
+                                            hideTabLabels, { savePreference(hideTabLabelsKey, it) },
                                         )
                                         "settings" -> {
                                             val release = availableRelease
@@ -822,6 +877,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 },
                                                 updateEnabled = !checkingRelease && progress == null,
                                                 onUpdate = { runUpdate() },
+                                                autoUpdate = autoUpdate,
+                                                onAutoUpdate = { savePreference(autoUpdateKey, it) },
                                             )
                                         }
                                         Section.DOWNLOADS.name -> if (favorites.isEmpty()) {
@@ -891,7 +948,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                 target + "/" + listKey.query.takeIf { list == MusicSource.COLLECTION }.orEmpty(),
                                                             ) {
                                                                 MusicList(
-                                                                    list, snapshot.rows, snapshot.query, player,
+                                                                    list, snapshot.rows, player,
                                                                     currentKey, false, savedKeys, savedIds, owner?.saving,
                                                                     hasMore = snapshot.nextPage != null,
                                                                     loadingMore = yandex.isLoading(listKey),
@@ -1002,7 +1059,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     target + "/" + listQuery.takeIf { list == MusicSource.PLAYLIST }.orEmpty(),
                                                 ) {
                                                     MusicList(
-                                                        list, listSnapshot.rows, listSnapshot.query, player,
+                                                        list, listSnapshot.rows, player,
                                                         currentKey, actionPending, savedKeys, savedIds, owner?.saving,
                                                         hasMore = session.hasMore(list, listSnapshot.query),
                                                         loadingMore = session.isLoadingMore(list, listSnapshot.query),
@@ -1115,14 +1172,23 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     )
                 }
 
-                NoticeBanner(
-                    message?.takeIf { it !in dismissed },
+                // Notices stand above the bar of a downloaded update; both keep clear of the mini player's seek bar.
+                Column(
                     Modifier.align(Alignment.BottomCenter).safeDrawingPadding()
                         .padding(bottom = if (showPlayer) 24.dp
-                            else (if (player != null && !mixHero) 152.dp else 92.dp) + if (glass) 12.dp else 0.dp),
+                            else (if (player != null && !mixHero) 180.dp else 92.dp) + if (glass) 12.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    dismissed += it
-                    if (notice == it) notice = null
+                    // The glass blurs only the lists, so over the full player or a login page a notice is a card.
+                    val overLists = !showPlayer && !showLogin && !yandexLoginOpen
+                    NoticeBanner(message?.takeIf { it !in dismissed }, screenHaze.takeIf { overLists }) {
+                        dismissed += it
+                        if (notice == it) notice = null
+                    }
+                    AnimatedVisibility(autoUpdate && updateApkPath != null && !updateLater && overLists,
+                        enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                        UpdateBar(availableRelease?.name, screenHaze, onLater = { updateLater = true }, onInstall = { installUpdate() })
+                    }
                 }
             }
 
@@ -1205,27 +1271,62 @@ private fun GlassBar(glass: Boolean, haze: HazeState, shape: Shape, content: @Co
     if (glass) Glass(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), shape, haze) { content() } else content()
 }
 
+/**
+ * A card over the bottom of the screen, dressed like the mini player: a pane of glass in the glass style, a raised card in the
+ * standard one. Without [haze] it is a card in both styles.
+ */
 @Composable
-private fun NoticeBanner(message: String?, modifier: Modifier, onDismiss: (String) -> Unit) {
+private fun BottomCard(haze: HazeState?, modifier: Modifier, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(24.dp)
+    val card = modifier.padding(horizontal = 12.dp).fillMaxWidth()
+    // Over the lists the glass needs its blur, or the rows behind would show through the text.
+    if (LocalGlass.current && haze != null) Glass(card, shape, haze) { content() }
+    else Surface(card, shape = shape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp) { content() }
+}
+
+/** A downloaded update waits here. «Позже» hides the bar until the app is opened again, «Установить» opens the installer. */
+@Composable
+private fun UpdateBar(version: String?, haze: HazeState, onLater: () -> Unit, onInstall: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val glass = LocalGlass.current
+    BottomCard(haze, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+        Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).background(if (glass) colors.primary.copy(alpha = 0.16f) else colors.primaryContainer, CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Icon(AppIcons.Update, null, Modifier.size(22.dp), tint = colors.primary)
+                }
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Text("Обновление готово к установке", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    Text(if (version != null) "Версия $version уже скачана" else "Новая версия уже скачана",
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+            }
+            Row(Modifier.align(Alignment.End).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onLater, colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant)) {
+                    Text("Позже")
+                }
+                Button(onClick = onInstall) { Text("Установить") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticeBanner(message: String?, haze: HazeState?, onDismiss: (String) -> Unit) {
     AnimatedContent(
         message,
-        modifier,
         transitionSpec = { (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { it } + fadeOut()) },
         label = "notice",
     ) { text ->
         if (text != null) {
             // A swipe to either side hides the notice at once; screen readers get the same as an action.
             SwipeToDismissBox(rememberSwipeToDismissBoxState(), backgroundContent = {}, onDismiss = { onDismiss(text) }) {
-                Surface(
-                    Modifier.padding(horizontal = 16.dp).fillMaxWidth().semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        customActions = listOf(CustomAccessibilityAction("Скрыть") { onDismiss(text); true })
-                    },
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.inverseSurface,
-                    shadowElevation = 6.dp,
-                ) {
-                    Text(text, Modifier.padding(horizontal = 16.dp, vertical = 14.dp), style = MaterialTheme.typography.bodyMedium)
+                BottomCard(haze, Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    customActions = listOf(CustomAccessibilityAction("Скрыть") { onDismiss(text); true })
+                }) {
+                    Text(text, Modifier.padding(horizontal = 18.dp, vertical = 16.dp), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         } else {

@@ -44,7 +44,7 @@ internal data class VkPlayerControls(
 internal class VkWebSession(
     context: Context,
 ) : FrameLayout(context) {
-    /** [more] marks a next page asked by «Показать ещё», which keeps the loaded rows on screen. */
+    /** [more] marks the next page of a list scrolled to its end, which keeps the loaded rows on screen. */
     private class ListLoad(val key: MusicListKey, val more: Boolean)
 
     var status by mutableStateOf<String?>(null)
@@ -573,7 +573,10 @@ internal class VkWebSession(
         else -> null
     }
 
-    /** Only a tap on «Показать ещё» or its «Повторить» asks for the page, so it skips the pause after an error. */
+    /**
+     * Only the end of the list on screen or «Повторить» after a failed page asks for the page, so it skips the pause after an
+     * error: a failed page waits for «Повторить» instead of loading again by itself.
+     */
     fun loadMore(source: MusicSource, query: String) {
         val key = MusicListKey.of(source, query)
         if (requestedList != key || listLoad != null || listCache.snapshot(key) == null) return
