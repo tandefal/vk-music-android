@@ -67,6 +67,54 @@ class VkMusicTest {
         assertEquals(mapOf("-5_7" to 42L), ids)
     }
 
+    @Test fun audioLinksOfVkAreKeptOnlyFromItsHostsAndSortedByKind() {
+        val links = vkAudioLinks(JSONObject("""
+            {"url":"https://psv4.vkuseraudio.ru/s/v1/amp2/abc.mp3?siren=1",
+             "audio_streams":[{"type":"dash","url":"https://vkvd1.okcdn.ru/?expires=1&id=2"},
+              {"type":"flac","url":"https://psv4.vkuseraudio.ru/s/v1/f/abc"},
+              {"url":"https://psv4.vkuseraudio.ru/s/v1/ac/abc/index.m3u8?siren=1"},
+              {"type":"dash","url":"https://example.com/manifest.mpd"},
+              {"type":"text","url":"https://psv4.vkuseraudio.ru/s/v1/x/abc.txt"}]}
+        """.trimIndent()))
+        assertEquals(listOf(VkLinkKind.DASH, VkLinkKind.FILE, VkLinkKind.HLS, VkLinkKind.FILE), links.map { it.kind })
+        assertEquals(listOf(false, true, false, false), links.map { it.lossless })
+        assertEquals("https://psv4.vkuseraudio.ru/s/v1/amp2/abc.mp3?siren=1", links.last().uri.toString())
+        assertTrue(vkAudioLinks(JSONObject().put("url", "https://vk.com/mp3/audio_api_unavailable.mp3")).isEmpty())
+        assertTrue(vkAudioLinks(JSONObject().put("url", "http://psv4.vkuseraudio.ru/s/v1/amp2/abc.mp3")).isEmpty())
+        assertTrue(vkAudioLinks(JSONObject()).isEmpty())
+    }
+
+    @Test fun aTrackPlaysAsOneLightFileWhenVkHasOneAndInPartsOtherwise(): Unit = kotlinx.coroutines.runBlocking {
+        val mp3 = "https://psv4.vkuseraudio.ru/s/v1/amp2/abc.mp3"
+        val hls = "https://psv4.vkuseraudio.ru/s/v1/ac/abc/index.m3u8"
+        fun track(vararg links: String) = JSONObject().put("duration", 200)
+            .put("audio_streams", org.json.JSONArray(links.map { JSONObject().put("url", it) }))
+        val file = resolveSource(track("https://psv4.vkuseraudio.ru/s/v1/f/abc.flac", hls, mp3), "agent")
+        assertEquals(mp3, file.uri.toString())
+        assertNull(file.manifest)
+        assertEquals(200_000L, file.duration)
+        assertEquals(VkManifest.HLS, resolveSource(track(hls), "agent").manifest)
+        assertTrue(runCatching { resolveSource(track(), "agent") }.exceptionOrNull() is java.io.IOException)
+    }
+
+    @Test fun addDeleteAndRestoreAnswersAreCheckedForTheTrack() {
+        assertEquals("5_77", parseAddedVkAudio(JSONObject(
+            """{"items_count":1,"errors_count":0,"items":[{"new_owner_id":5,"new_audio_id":77,"audio_raw_id":"-2_3"}],"errors":[]}""")))
+        assertThrows(java.io.IOException::class.java) {
+            parseAddedVkAudio(JSONObject("""{"items_count":0,"errors_count":1,"items":[{"new_owner_id":0,"new_audio_id":0}]}"""))
+        }
+        assertThrows(org.json.JSONException::class.java) { parseAddedVkAudio(JSONObject("""{"items":[]}""")) }
+
+        assertTrue(vkAudioDeleted(1, "5_77"))
+        assertTrue(vkAudioDeleted(JSONObject("""{"audio_ids":["5_77"]}"""), "5_77"))
+        assertFalse(vkAudioDeleted(JSONObject("""{"audio_ids":["5_78"]}"""), "5_77"))
+        assertFalse(vkAudioDeleted(0, "5_77"))
+
+        assertTrue(vkAudioRestored(JSONObject("""{"id":77,"owner_id":5,"artist":"A","title":"T"}"""), "5_77"))
+        assertFalse(vkAudioRestored(JSONObject("""{"id":78,"owner_id":5}"""), "5_77"))
+        assertFalse(vkAudioRestored(JSONObject("{}"), "5_77"))
+    }
+
     @Test fun listErrorsNameTheirCause() {
         assertEquals("Нет связи с VK", listFailure(java.net.SocketTimeoutException()).title)
         assertEquals("VK прислал непонятный ответ", listFailure(org.json.JSONException("bad")).title)
@@ -92,60 +140,20 @@ class VkMusicTest {
         assertEquals(listOf(false, true, true), rows.map { it.saved })
     }
 
-    @Test fun preservesOrderDuplicatesAndOriginalIndexes() {
-        val parsed = parseMusicSnapshot(JSONObject("""
-            {"rows":[{"key":"7","title":"First"},{"key":"7","title":"Duplicate"},{"key":"9","title":"Third"}]}
-        """))
-        assertEquals(listOf("7", "7", "9"), parsed.rows.map { it.key })
-        assertEquals(listOf(0, 1, 2), parsed.rows.map { it.index })
-        assertEquals(listOf("First", "Duplicate", "Third"), parsed.rows.map { it.title })
-    }
+    @Test fun playlistsOpenThroughTheirOriginalAndKeepTheirKeyInTheListKey() {
+        val playlists = parseVkPlaylists(org.json.JSONArray("""
+            [{"id":5,"owner_id":7,"title":" Own ","count":12,"access_key":"abc1","photo":{"photo_300":"https://sun9-1.userapi.com/p.jpg"}},
+             {"id":9,"owner_id":7,"title":"Added","count":3,"original":{"playlist_id":2735,"owner_id":-147845620,"access_key":"c3c8"},
+              "thumbs":[{"photo_300":"https://sun9-2.userapi.com/t.jpg"}]},
+             {"id":10,"owner_id":7,"title":"No key","access_key":"bad key"},
+             {"id":11,"owner_id":7,"title":"  "}]
+        """.trimIndent()))
 
-    @Test fun skipsMalformedRowsAndKeepsSourceIndexes() {
-        val parsed = parseMusicSnapshot(JSONObject("""
-            {"rows":[{"key":"1","title":"OK"},{"key":"","title":"No key"},{"key":"2","title":"  "},{"key":"3","title":"Also OK"}]}
-        """))
-        assertEquals(listOf("1", "3"), parsed.rows.map { it.key })
-        assertEquals(listOf(0, 3), parsed.rows.map { it.index })
-    }
-
-    @Test fun parsesSavedStateAndPreservesIndexesAcrossDeletedNullRows() {
-        val parsed = parseMusicSnapshot(JSONObject("""
-            {"rows":[{"key":"1","title":"Saved","saved":true},null,
-              {"key":"2","title":"Unknown"},{"key":"3","title":"Not saved","saved":false}]}
-        """))
-        assertEquals(listOf("1", "2", "3"), parsed.rows.map { it.key })
-        assertEquals(listOf(0, 2, 3), parsed.rows.map { it.index })
-        assertEquals(listOf(true, null, false), parsed.rows.map { it.saved })
-    }
-
-    @Test fun rejectsOutOfRangeFractionsAndUnknownModes() {
-        val parsed = parseMusicSnapshot(JSONObject("""
-            {"player":{"title":"Track","position":-0.1,"buffered":1.1,"shuffle":"on","repeat":null}}
-        """))
-        val player = requireNotNull(parsed.player)
-        assertNull(player.position)
-        assertNull(player.buffered)
-        assertNull(player.shuffle)
-        assertNull(player.repeat)
-    }
-
-    @Test fun parsesElapsedAndRemainingTime() {
-        val parsed = parseMusicSnapshot(JSONObject("""
-            {"player":{"title":"Track","elapsed":"1:23","remaining":"-2:34"}}
-        """))
-        val player = requireNotNull(parsed.player)
-        assertEquals("1:23", player.elapsed)
-        assertEquals("-2:34", player.remaining)
-    }
-
-    @Test fun keepsOnlyHttpsRowCovers() {
-        val parsed = parseMusicSnapshot(JSONObject("""
-            {"rows":[{"key":"1","title":"A","cover":"https://sun9-1.userapi.com/c.jpg"},
-              {"key":"2","title":"B","cover":"http://sun9-1.userapi.com/c.jpg"},
-              {"key":"3","title":"C","cover":null},{"key":"4","title":"D"}]}
-        """))
-        assertEquals(listOf("https://sun9-1.userapi.com/c.jpg", null, null, null), parsed.rows.map { it.cover })
+        assertEquals(listOf("7_5_abc1", "-147845620_2735_c3c8"), playlists.map { it.key })
+        assertEquals(listOf("Own", "Added"), playlists.map { it.title })
+        assertEquals(listOf(12, 3), playlists.map { it.count })
+        assertEquals(listOf("https://sun9-1.userapi.com/p.jpg", "https://sun9-2.userapi.com/t.jpg"), playlists.map { it.cover })
+        assertEquals("7_5_abc1", MusicListKey.of(MusicSource.PLAYLIST, "7_5_abc1").query)
     }
 
 }

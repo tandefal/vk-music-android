@@ -4,9 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -18,6 +16,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -36,11 +35,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -51,11 +55,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
 import java.io.File
 import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 internal data class PlayerAction(
     val icon: ImageVector,
@@ -73,19 +83,14 @@ internal fun MiniPlayer(
     onOpen: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    onSeek: (Float) -> Unit,
+    progress: () -> Float?,
+    sounding: () -> Boolean,
+    pulse: () -> Float,
     modifier: Modifier = Modifier,
     fromYandex: Boolean? = null,
+    container: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ) {
-    // Snapshots arrive every 800 ms; animating between them keeps the line moving instead of jumping.
-    val progress = remember { Animatable(player.position ?: 0f) }
-    LaunchedEffect(player.title, player.artist, player.position) {
-        val target = player.position ?: 0f
-        if (target < progress.value || target - progress.value > 0.08f) progress.snapTo(target)
-        else progress.animateTo(target, tween(800, easing = LinearEasing))
-    }
-    val known = player.position != null
-    val accent = MaterialTheme.colorScheme.primary
-    val trackColor = MaterialTheme.colorScheme.outlineVariant
     val openDistance = with(LocalDensity.current) { 32.dp.toPx() }
     var drag by remember { mutableFloatStateOf(0f) }
     Surface(
@@ -94,46 +99,208 @@ internal fun MiniPlayer(
                 if (drag < -openDistance) onOpen()
                 drag = 0f
             }),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = container,
     ) {
-        Row(
+        Column(
             Modifier.fillMaxWidth()
-                .drawBehind {
-                    if (known) {
-                        val height = 2.dp.toPx()
-                        val top = size.height - height
-                        drawRect(trackColor, Offset(0f, top), Size(size.width, height))
-                        drawRect(accent, Offset(0f, top), Size(size.width * progress.value, height))
-                    }
-                }
                 .clickable(onClickLabel = "Открыть плеер", onClick = onOpen)
-                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = if (player.position != null) 0.dp else 10.dp),
         ) {
-            Box {
-                Artwork(player.cover, localCover, Modifier.size(44.dp), 8.dp)
-                if (fromYandex != null) ServiceBadge(fromYandex, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
-            }
-            AnimatedContent(
-                player.title to player.artist,
-                Modifier.weight(1f).padding(horizontal = 12.dp),
-                transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut() },
-                label = "mini-title",
-            ) { (title, artist) ->
-                Column {
-                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold)
-                    if (artist.isNotBlank()) {
-                        Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Artwork(player.cover, localCover, Modifier.size(44.dp), 8.dp)
+                    if (fromYandex != null) ServiceBadge(fromYandex, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
+                }
+                AnimatedContent(
+                    player.title to player.artist,
+                    Modifier.weight(1f).padding(horizontal = 12.dp),
+                    transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut() },
+                    label = "mini-title",
+                ) { (title, artist) ->
+                    Column {
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold)
+                        if (artist.isNotBlank()) {
+                            Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
+                PlayPauseButton(player.playing, onToggle, Modifier.size(48.dp), iconSize = 30.dp)
+                IconButton(onClick = onNext) { Icon(AppIcons.SkipNext, "Следующий трек", Modifier.size(28.dp)) }
             }
-            PlayPauseButton(player.playing, onToggle, Modifier.size(48.dp), iconSize = 30.dp)
-            IconButton(onClick = onNext) { Icon(AppIcons.SkipNext, "Следующий трек", Modifier.size(28.dp)) }
+            // Seeks like the bar of the full player; a node of its own for screen readers, apart from the tap that opens the player.
+            if (player.position != null) WaveSlider(
+                player.position, progress, onSeek, player.playing, sounding, pulse,
+                Modifier.fillMaxWidth().padding(end = 8.dp).height(32.dp).semantics(mergeDescendants = true) {},
+                enabled = player.canSeek, buffered = player.buffered, compact = true,
+            )
         }
     }
 }
+
+/**
+ * The seek bar of both players, after the one in Samsung's media notification. Hills of light stand on the played part,
+ * drift toward the thumb and swell with the bass while sound comes out, and lie down in a pause or while the stream
+ * loads. Dragging turns the thumb into a bubble of glass.
+ *
+ * [value] is the player's last snapshot. While the track plays, the thumb follows [progress] every frame instead, so it
+ * glides rather than stepping with the snapshots. [sounding] says whether sound comes out now, [pulse] is the bass, and
+ * [onScrub] gets the dragged point, then null once the finger lifts and [onSeek] gets it.
+ */
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun WaveSlider(
+    value: Float,
+    progress: () -> Float?,
+    onSeek: (Float) -> Unit,
+    playing: Boolean,
+    sounding: () -> Boolean,
+    pulse: () -> Float,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    buffered: Float? = null,
+    compact: Boolean = false,
+    onScrub: (Float?) -> Unit = {},
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val rest = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+    val shades = remember(accent) { hillShades(accent) }
+    val thumb = if (compact) 14.dp else 18.dp
+    val line = if (compact) 3.dp else 4.dp
+    // At the strongest beat the hills reach a fifth higher still: in the full player into the gap above the bar.
+    val rise = if (compact) 12.dp else 26.dp
+    val interaction = remember { MutableInteractionSource() }
+    val dragged by interaction.collectIsDraggedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val glass by animateFloatAsState(if (dragged || pressed) 1f else 0f, tween(180), label = "glass")
+    val motion = rememberMotion()
+    val path = remember { Path() }
+    // Its own state, moved every frame without recomposing anything; a drag moves it too.
+    val slider = remember { SliderState(value) }
+    val seek by rememberUpdatedState(onSeek)
+    val scrub by rememberUpdatedState(onScrub)
+    slider.onValueChangeFinished = {
+        seek(slider.value)
+        scrub(null)
+    }
+    LaunchedEffect(slider) { snapshotFlow { if (slider.isDragging) slider.value else null }.collect { it?.let(scrub) } }
+    // Paused, or with animations off, the thumb takes the player's snapshots.
+    LaunchedEffect(value, playing, motion) { if ((!playing || !motion) && !slider.isDragging) slider.value = value }
+    var time by remember { mutableFloatStateOf(0f) }
+    var lift by remember { mutableFloatStateOf(0f) }
+    val live by rememberUpdatedState(playing)
+    val snapshot by rememberUpdatedState(value)
+    val now by rememberUpdatedState(progress)
+    val sound by rememberUpdatedState(sounding)
+    val bass by rememberUpdatedState(pulse)
+    LaunchedEffect(motion) {
+        if (!motion) return@LaunchedEffect
+        var on = 0f
+        var peak = 0f
+        var swell = 0f
+        while (true) {
+            // A pause asks for no frames once the hills are down.
+            if (!live) snapshotFlow { live }.first { it }
+            var last = 0L
+            while (live || on > 0f) withFrameNanos { frame ->
+                val step = if (last == 0L) 0f else min(0.05f, (frame - last) / 1_000_000_000f)
+                last = frame
+                if (live && !slider.isDragging) slider.value = now() ?: snapshot
+                val heard = sound()
+                // The hills rise within a second once sound comes and lie down within a third of a second without it.
+                on = if (heard) min(1f, on + step) else max(0f, on - step * 3f)
+                // The swell jumps with each bass hit and drops fast, so the hills bounce with the beat.
+                peak = max(if (heard) bass() else 0f, peak - step * 4f)
+                swell += (peak - swell) * min(1f, step * 14f)
+                lift = on * (0.35f + 0.85f * swell)
+                if (on > 0f) time += step
+            }
+        }
+    }
+    Slider(
+        state = slider,
+        modifier = modifier,
+        enabled = enabled,
+        interactionSource = interaction,
+        thumb = {
+            Canvas(Modifier.size(thumb)) {
+                val r = size.minDimension / 2
+                drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.45f), Color.Transparent), center, r * 1.8f), r * 1.8f)
+                drawCircle(accent, r)
+                drawCircle(Color.White, r * 0.64f, style = Stroke(r * 0.2f))
+                if (glass > 0f) {
+                    val bubble = r * (1f + 0.75f * glass)
+                    drawCircle(Color.White.copy(alpha = 0.6f * glass), bubble)
+                    drawCircle(Color(0xFFC8DCFF).copy(alpha = glass), bubble, style = Stroke(1.dp.toPx()))
+                }
+            }
+        },
+        track = { state ->
+            Canvas(Modifier.fillMaxWidth().height(thumb)) {
+                val y = size.height / 2
+                val end = size.width * state.coercedValueAsFraction
+                val stroke = line.toPx()
+                // The rest of the track starts a little past the thumb; what is loaded already shows darker.
+                val from = end + thumb.toPx() / 2 + 3.dp.toPx()
+                if (from < size.width) {
+                    drawLine(rest, Offset(from, y), Offset(size.width, y), stroke * 0.8f, StrokeCap.Round)
+                    val loaded = size.width * (buffered ?: 0f)
+                    if (loaded > from) drawLine(rest, Offset(from, y), Offset(loaded, y), stroke * 0.8f, StrokeCap.Round)
+                }
+                // The hills stand on the line, not behind it, so low ones still show.
+                drawHills(end, y - stroke / 2, rise.toPx(), time, if (motion) lift else if (playing) 0.8f else 0f, shades, path)
+                drawLine(accent, Offset(0f, y), Offset(end, y), stroke, StrokeCap.Round)
+            }
+        },
+    )
+}
+
+// Per hill, back to front: its height, its width as a share of the played part, and how fast it rises and falls by itself.
+// Matched by eye to frames of the Samsung notification: wide dunes that overlap in bands of colour.
+private val HILL_HEIGHT = floatArrayOf(1f, 0.9f, 1f, 0.85f, 0.75f, 0.6f)
+private val HILL_WIDTH = floatArrayOf(0.2f, 0.17f, 0.19f, 0.15f, 0.13f, 0.2f)
+private val HILL_SPEED = floatArrayOf(3f, 4.2f, 2.2f, 3.5f, 2.7f, 4.8f)
+private const val HILL_STEPS = 32
+
+/** A dark and a light veil, the accent lightened, salmon, a warmer turn of it (orange gives gold, violet pink) and peach. */
+private fun hillShades(accent: Color): List<Color> {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
+    val warm = Color(android.graphics.Color.HSVToColor(floatArrayOf((hsv[0] + 27f) % 360f, hsv[1] * 0.8f, max(hsv[2], 0.98f))))
+    return listOf(Color.Black.copy(alpha = 0.28f), Color.White.copy(alpha = 0.3f), lerp(accent, Color.White, 0.2f).copy(alpha = 0.9f),
+        lerp(accent, Color.White, 0.45f).copy(alpha = 0.85f), warm.copy(alpha = 0.9f), lerp(accent, Color.White, 0.7f).copy(alpha = 0.8f))
+}
+
+private fun DrawScope.drawHills(end: Float, base: Float, rise: Float, time: Float, lift: Float, shades: List<Color>, path: Path) {
+    if (lift <= 0f || end <= 0f) return
+    // Short of 80 dp played the hills are lower, and every hill thins out over the last 24 dp at both ends of the line.
+    val top = rise * lift * min(1f, end / 80.dp.toPx())
+    val taper = min(24.dp.toPx(), end * 0.2f)
+    shades.forEachIndexed { i, shade ->
+        // Each hill drifts toward the thumb, crossing the played part in five seconds, and comes and goes at the ends.
+        val at = ((i + 0.5f) / shades.size + time / 5f) % 1f
+        val height = top * HILL_HEIGHT[i] * ease(at / 0.15f) * ease((1f - at) / 0.15f) *
+            (0.6f + 0.4f * sin(time * HILL_SPEED[i] + i * 1.7f))
+        if (height < 0.5f) return@forEachIndexed
+        val center = end * at
+        val sigma = (end * HILL_WIDTH[i]).coerceIn(6.dp.toPx(), 48.dp.toPx())
+        val from = max(0f, center - 3f * sigma)
+        val to = min(end, center + 3f * sigma)
+        path.reset()
+        path.moveTo(from, base)
+        for (step in 0..HILL_STEPS) {
+            val x = from + (to - from) * step / HILL_STEPS
+            val d = (x - center) / sigma
+            path.lineTo(x, base - height * exp(-d * d) * ease(x / taper) * ease((end - x) / taper))
+        }
+        path.lineTo(to, base)
+        path.close()
+        drawPath(path, shade)
+    }
+}
+
+private fun ease(x: Float) = x.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 
 @Composable
 internal fun PlayPauseButton(
@@ -175,6 +342,9 @@ internal fun FullPlayer(
     onClose: () -> Unit,
     onCommand: (VkPlayerCommand, Int) -> Unit,
     onToggleMode: (repeat: Boolean) -> Unit,
+    progress: () -> Float?,
+    sounding: () -> Boolean,
+    pulse: () -> Float,
     fromYandex: Boolean? = null,
     from: String? = null,
 ) {
@@ -254,7 +424,7 @@ internal fun FullPlayer(
                     }
                 }
             }
-            SeekBar(player, { onCommand(VkPlayerCommand.SEEK, (it * 100).toInt()) },
+            SeekBar(player, progress, sounding, pulse, { onCommand(VkPlayerCommand.SEEK, (it * 1000).roundToInt()) },
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 16.dp))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -289,16 +459,16 @@ internal fun FullPlayer(
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun SeekBar(player: OnlinePlayer, onSeek: (Float) -> Unit, modifier: Modifier) {
+private fun SeekBar(
+    player: OnlinePlayer,
+    progress: () -> Float?,
+    sounding: () -> Boolean,
+    pulse: () -> Float,
+    onSeek: (Float) -> Unit,
+    modifier: Modifier,
+) {
+    // The times under the bar follow the finger while the thumb is dragged.
     var seek by remember(player.title, player.artist) { mutableStateOf<Float?>(null) }
-    val interaction = remember { MutableInteractionSource() }
-    val dragged by interaction.collectIsDraggedAsState()
-    val pressed by interaction.collectIsPressedAsState()
-    val thumbSize by animateDpAsState(if (dragged || pressed) 20.dp else 14.dp, label = "thumb")
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val active = if (dark) Color.White else MaterialTheme.colorScheme.primary
-    val inactive = active.copy(alpha = 0.22f)
     val duration = player.durationMs
     val chosen = seek
     val elapsed = when {
@@ -314,22 +484,9 @@ private fun SeekBar(player: OnlinePlayer, onSeek: (Float) -> Unit, modifier: Mod
         else -> ""
     }
     Column(modifier) {
-        Slider(
-            value = chosen ?: player.position ?: 0f,
-            onValueChange = { seek = it },
-            enabled = player.canSeek,
-            onValueChangeFinished = {
-                seek?.let(onSeek)
-                seek = null
-            },
-            interactionSource = interaction,
-            thumb = { Box(Modifier.size(thumbSize).shadow(2.dp, CircleShape).background(active, CircleShape)) },
-            track = { state ->
-                Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(inactive)) {
-                    player.buffered?.let { Box(Modifier.fillMaxWidth(it).fillMaxHeight().background(inactive)) }
-                    Box(Modifier.fillMaxWidth(state.value).fillMaxHeight().background(active))
-                }
-            },
+        WaveSlider(
+            player.position ?: 0f, progress, onSeek, player.playing, sounding, pulse,
+            enabled = player.canSeek, buffered = player.buffered, onScrub = { seek = it },
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(elapsed, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import local.vkprototype.ymusic.YANDEX_LOGIN_URL
-import local.vkprototype.ymusic.YandexPlaylist
 import local.vkprototype.ymusic.yandexToken
 
 /** Marks where a track comes from: the blue VK square or the yellow Yandex circle. */
@@ -53,38 +52,34 @@ internal fun ServiceBadge(yandex: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
 internal fun ServiceSwitch(yandex: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    SingleChoiceSegmentedButtonRow(modifier) {
-        listOf(false, true).forEachIndexed { index, option ->
-            SegmentedButton(
-                selected = yandex == option,
-                onClick = { onChange(option) },
-                shape = SegmentedButtonDefaults.itemShape(index, 2),
-                icon = { ServiceBadge(option) },
-            ) { Text(if (option) "Яндекс" else "VK", maxLines = 1) }
-        }
-    }
+    GlassTabs(listOf("VK", "Яндекс"), if (yandex) 1 else 0, { onChange(it == 1) }, modifier) { ServiceBadge(it == 1) }
 }
 
+/** A playlist on a cover card: [id] picks its list. */
+internal class PlaylistItem(val id: String, val title: String, val count: Int, val cover: String?)
+
 /**
- * «Мне нравится» with [likes] tracks and the playlists of the Yandex account as square cover cards;
- * [selected] is the playlist id or empty for the likes.
+ * The whole collection of the service and its playlists as square cover cards: «Мне нравится» with [likes] tracks in
+ * Yandex Music, «Моя музыка» in VK. [selected] is the playlist id or empty for the collection.
  */
 @Composable
-internal fun PlaylistCards(playlists: List<YandexPlaylist>?, likes: Int, selected: String, onSelect: (String) -> Unit) {
+internal fun PlaylistCards(yandex: Boolean, playlists: List<PlaylistItem>?, likes: Int, selected: String, onSelect: (String) -> Unit) {
     LazyRow(
         Modifier.fillMaxWidth().selectableGroup(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "") {
-            // The likes have no picture of their own, so their card is a heart on the warm colors of My Wave.
-            PlaylistCard("Мне нравится", if (playlists == null) "" else tracksCount(likes), selected == "", { onSelect("") }) { corner ->
+            // The collection has no picture of its own: its card is a heart on the warm colors of My Wave, or a note in VK colors.
+            PlaylistCard(if (yandex) "Мне нравится" else "Моя музыка",
+                if (!yandex) "Все треки" else if (playlists == null) "" else tracksCount(likes), selected == "", { onSelect("") }) { corner ->
                 Box(Modifier.fillMaxSize().clip(RoundedCornerShape(corner))
-                    .background(Brush.linearGradient(listOf(Color(0xFFFF7A00), Color(0xFFFF3D6E), Color(0xFFB548C6)))),
+                    .background(Brush.linearGradient(
+                        if (yandex) listOf(Color(0xFFFF7A00), Color(0xFFFF3D6E), Color(0xFFB548C6))
+                        else listOf(Color(0xFF0077FF), Color(0xFF7B4DFF), Color(0xFFB548C6)))),
                     contentAlignment = Alignment.Center) {
-                    Icon(AppIcons.Favorite, null, Modifier.size(36.dp), tint = Color.White)
+                    Icon(if (yandex) AppIcons.Favorite else AppIcons.MusicNote, null, Modifier.size(36.dp), tint = Color.White)
                 }
             }
         }

@@ -100,7 +100,7 @@ class MusicListCacheTest {
         assertEquals(false, cache.membership(alias, now = 62_000))
     }
 
-    @Test fun membershipExpiresOptimisticChangesAndUsesCompleteCollectionOnlyForAbsence() {
+    @Test fun membershipKeepsOwnChangesAndUsesCompleteCollectionOnlyForAbsence() {
         val collectionKey = MusicListKey.of(MusicSource.COLLECTION)
         val absent = row.copy(key = "absent", trackId = 99L)
         cache.put(collectionKey, MusicSnapshot(MusicSource.COLLECTION, "", listOf(row), null),
@@ -109,7 +109,9 @@ class MusicListCacheTest {
 
         cache.changed(key, absent, now = 2_000)
         assertEquals(true, cache.membership(absent, now = 61_999))
-        assertNull(cache.membership(absent, now = 62_000))
+        // VK confirmed the change, so it still answers once the collection and the minute of the change are gone.
+        assertEquals(true, cache.membership(absent, now = 62_000))
+        assertNull(cache.membership(row.copy(key = "never", trackId = 5L), now = 62_000))
 
         val savedRow = row.copy(trackId = 42L)
         cache.put(collectionKey, MusicSnapshot(MusicSource.COLLECTION, "", listOf(savedRow), null),
@@ -125,8 +127,18 @@ class MusicListCacheTest {
         cache.put(collectionKey, MusicSnapshot(MusicSource.COLLECTION, "", listOf(row), null,
             nextPage = VkCursor(50, "block-7", "cursor")),
             now = 63_000, refreshed = true)
-        assertNull(cache.membership(absent, now = 63_001))
-        assertNull(cache.membership(row, now = 123_000))
+        assertEquals(true, cache.membership(absent, now = 63_001))
+        assertEquals(false, cache.membership(row, now = 123_000))
+        cache.clear()
+        assertNull(cache.membership(absent, now = 123_000))
+    }
+
+    @Test fun aTrackPutBackIntoMyMusicCountsAsAdded() {
+        val collectionKey = MusicListKey.of(MusicSource.COLLECTION)
+        cache.changed(collectionKey, row, now = 1_000)
+        assertEquals(false, cache.membership(row, now = 1_001))
+        cache.changed(collectionKey, row, now = 2_000, added = true)
+        assertEquals(true, cache.membership(row, now = 2_001))
     }
 
     @Test fun collectionKeepsOwnChangesOverStaleReloadForAMinute() {

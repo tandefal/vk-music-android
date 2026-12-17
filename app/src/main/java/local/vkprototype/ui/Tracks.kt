@@ -123,7 +123,9 @@ internal fun TrackRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val rowColor by animateColorAsState(if (current) colors.primaryContainer else Color.Transparent, tween(250), label = "row")
+    // On the lights of the glass style the current row is a tint, not an opaque slab.
+    val highlight = if (LocalGlass.current) colors.primary.copy(alpha = 0.16f) else colors.primaryContainer
+    val rowColor by animateColorAsState(if (current) highlight else Color.Transparent, tween(250), label = "row")
     val overlay by animateFloatAsState(if (current) 1f else 0f, tween(250), label = "overlay")
     Row(
         modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(rowColor)
@@ -198,7 +200,7 @@ internal fun MusicList(
     menu: @Composable ColumnScope.(row: MusicRow, close: () -> Unit) -> Unit,
 ) {
     var count by rememberSaveable(source, query) { mutableIntStateOf(25) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
         itemsIndexed(rows.take(count), key = { _, row -> "${row.index}-${row.key}" }) { index, row ->
             val current = row.key == currentKey
             TrackRow(
@@ -248,7 +250,7 @@ internal fun DownloadsList(
     onRowClick: (track: OfflineTrack, current: Boolean) -> Unit,
     remove: (OfflineTrack) -> Unit,
 ) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
         item(key = "summary") {
             Text(summary, Modifier.padding(horizontal = 8.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -270,6 +272,9 @@ internal fun DownloadsList(
         }
     }
 }
+
+@Composable
+internal fun listPadding() = barsPadding(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp)
 
 @Composable
 internal fun SkeletonList(modifier: Modifier = Modifier) {
@@ -301,7 +306,7 @@ internal fun StateMessage(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        Modifier.fillMaxSize().padding(barsPadding()).padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

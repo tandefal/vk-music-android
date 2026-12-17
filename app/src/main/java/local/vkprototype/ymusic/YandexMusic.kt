@@ -156,7 +156,8 @@ internal class YandexMusic(private val context: Context, private val scope: Coro
             MusicSource.MIX -> wavePage(offset)
             MusicSource.CHART -> VkListPage(api { it.chart() })
             MusicSource.SEARCH -> VkListPage(api { it.search(key.query) })
-            MusicSource.COLLECTION -> {
+            // Playlists of Yandex Music are its collection with the playlist id.
+            MusicSource.COLLECTION, MusicSource.PLAYLIST -> {
                 val all = ids[key].takeIf { offset > 0 } ?: collectionIds(key)
                 val rows = api { it.tracks(all.drop(offset).take(PAGE)) }
                 VkListPage(rows.mapIndexed { index, row -> row.copy(index = offset + index) },

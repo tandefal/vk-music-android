@@ -11,14 +11,17 @@ import android.support.v4.media.MediaBrowserCompat.MediaItem
 import android.support.v4.media.MediaDescriptionCompat
 import androidx.datastore.preferences.core.Preferences
 import androidx.media.MediaBrowserServiceCompat
+import androidx.media.utils.MediaConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import local.vkprototype.R
 import local.vkprototype.data.mixOptionsKey
 import local.vkprototype.data.settingsStore
 import local.vkprototype.data.yandexEnabledKey
 import local.vkprototype.data.yandexSelectedKey
+import local.vkprototype.ui.tracksCount
 import local.vkprototype.vkweb.ListFailure
 import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
@@ -28,6 +31,7 @@ import local.vkprototype.vkweb.VkListLoginRequired
 import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.listFailure
 import local.vkprototype.ymusic.YandexLoginRequired
+import local.vkprototype.ymusic.isYandex
 import java.io.IOException
 
 internal const val AUTO_ROOT = "root"
@@ -37,7 +41,7 @@ private const val DOWNLOADS = "downloads"
 private const val LIST_STYLE = 1
 
 /**
- * Android Auto's view of the music: a tab for each service and «Загрузки», their lists and a search over both.
+ * Android Auto's view of the music: a tab for each service and «Загрузки», their lists, a search over both and the settings gear.
  * A list id is the service, the list and its query, such as "vk:CHART:" or "yandex:COLLECTION:owner:kind";
  * a track id puts the track key in front of its list. A list stays for a minute, like on the screen,
  * so going back and forth in the car does not ask VK again.
@@ -60,6 +64,8 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
             putBoolean("android.media.browse.SEARCH_SUPPORTED", true)
             putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", LIST_STYLE)
             putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", LIST_STYLE)
+            putParcelable(MediaConstants.BROWSER_SERVICE_EXTRAS_KEY_APPLICATION_PREFERENCES_USING_CAR_APP_LIBRARY_INTENT,
+                carSettingsIntent(service))
         })
     }
 
@@ -78,29 +84,28 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
                 item(autoTrackId(track.key, DOWNLOADS), track.title, track.artist, MediaItem.FLAG_PLAYABLE,
                     cover("download", track.cover?.parentFile?.name))
             }
-            else -> list(parentId).rows.map { track(it, parentId) }
+            // Android Auto opens a row it cannot play as a folder, so a row that only tells something opens an empty one.
+            else -> if (parseAutoList(parentId) == null) emptyList() else list(parentId).rows.map { track(it, parentId) }
         }
     }
 
-    /** Both services in one list under their names; a service that fails is left out unless both do. */
+    /** A folder of found tracks for each service; a service that found nothing or failed says so in its row. */
     fun search(query: String, result: MediaBrowserServiceCompat.Result<List<MediaItem>>) = send(result) {
-        var failure: Exception? = null
-        val found = searchLists(query).flatMap { id ->
-            val rows = try {
-                list(id).rows
+        searchLists(query).map { id ->
+            val name = if (id.startsWith(YANDEX)) "Яндекс Музыка" else "VK"
+            try {
+                val found = list(id).rows.size
+                if (found == 0) item(id, name, "Ничего не найдено", 0) else item(id, name, tracksCount(found), MediaItem.FLAG_BROWSABLE)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                failure = failure ?: error
-                emptyList()
+                item(id, name, failure(error).title, 0)
             }
-            rows.map { track(it, id, group = if (id.startsWith(YANDEX)) "Яндекс Музыка" else "VK") }
         }
-        if (found.isEmpty()) failure?.let { throw it }
-        found
     }
 
     fun play(mediaId: String) = perform { start(mediaId) }
+
 
     /** A voice request plays the first track found, in the service chosen in the app first; an empty one starts its mix. */
     fun playFromSearch(query: String) = perform {
@@ -184,7 +189,7 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
                 throw error
             } catch (error: Exception) {
                 val (title, hint) = failure(error)
-                // The car has no other place for the reason, so it shows as a row that does nothing.
+                // The car has no other place for the reason, so it shows as a row, which opens an empty folder.
                 listOf(item("error", title, hint, 0))
             })
         }
@@ -202,13 +207,11 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
 
     private fun playable(id: String, title: String) = item(id, title, null, MediaItem.FLAG_PLAYABLE)
 
-    private fun track(row: MusicRow, list: String, group: String? = null) =
-        item(autoTrackId(row.key, list), row.title, row.artist, MediaItem.FLAG_PLAYABLE, cover("url", row.cover), group)
+    private fun track(row: MusicRow, list: String) =
+        item(autoTrackId(row.key, list), row.title, row.artist, MediaItem.FLAG_PLAYABLE, cover("url", row.cover))
 
-    private fun item(id: String, title: String, subtitle: String?, flags: Int, cover: Uri? = null, group: String? = null) =
-        MediaItem(MediaDescriptionCompat.Builder().setMediaId(id).setTitle(title).setSubtitle(subtitle).setIconUri(cover)
-            .setExtras(group?.let { Bundle().apply { putString("android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT", it) } })
-            .build(), flags)
+    private fun item(id: String, title: String, subtitle: String?, flags: Int, cover: Uri? = null) =
+        MediaItem(MediaDescriptionCompat.Builder().setMediaId(id).setTitle(title).setSubtitle(subtitle).setIconUri(cover).build(), flags)
 
     /** Android Auto shows only content: pictures in its lists, so web and saved covers go through [CoverProvider]. */
     private fun cover(parameter: String, value: String?): Uri? = value?.let {
@@ -229,3 +232,24 @@ internal fun parseAutoList(id: String): Triple<String, MusicSource, String>? {
     val source = MusicSource.entries.find { it.name == parts[1] } ?: return null
     return Triple(parts[0], source, parts[2])
 }
+
+internal const val CAR_LIKE = "local.vkprototype.playback.LIKE"
+internal const val CAR_SAVE = "local.vkprototype.playback.SAVE"
+
+/** A button of the car player next to play and skip; Android Auto shows its name when it moves into the overflow. */
+internal data class CarAction(val action: String, val name: String, val icon: Int)
+
+/**
+ * The phone player's buttons for the car: a like or My Music and saving the track; a second tap undoes each.
+ * [marked] is a Yandex like or a VK track in My Music.
+ */
+internal fun carActions(row: MusicRow, marked: Boolean, saved: Boolean) = listOf(
+    when {
+        row.isYandex -> if (marked) CarAction(CAR_LIKE, "Убрать из «Мне нравится»", R.drawable.ic_action_favorite)
+            else CarAction(CAR_LIKE, "Мне нравится", R.drawable.ic_action_favorite_border)
+        marked -> CarAction(CAR_LIKE, "Убрать из моей музыки", R.drawable.ic_action_check)
+        else -> CarAction(CAR_LIKE, "В мою музыку", R.drawable.ic_action_add)
+    },
+    if (saved) CarAction(CAR_SAVE, "Удалить с телефона", R.drawable.ic_action_download_done)
+    else CarAction(CAR_SAVE, "Скачать", R.drawable.ic_action_download),
+)

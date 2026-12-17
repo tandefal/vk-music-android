@@ -1,14 +1,21 @@
 package local.vkprototype.ui
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -18,6 +25,8 @@ private val darkColors = darkColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFF202537),
     onPrimaryContainer = Color(0xFFDCE6FF),
+    secondaryContainer = Color(0xFF202537),
+    onSecondaryContainer = Color(0xFFDCE6FF),
     secondary = Color(0xFF8FB4FF),
     onSecondary = Color(0xFF0D1B33),
     background = Color(0xFF111216),
@@ -44,6 +53,8 @@ private val lightColors = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE3ECFD),
     onPrimaryContainer = Color(0xFF0F2A5C),
+    secondaryContainer = Color(0xFFE3ECFD),
+    onSecondaryContainer = Color(0xFF0F2A5C),
     secondary = Color(0xFF3D5A8F),
     onSecondary = Color.White,
     background = Color(0xFFF6F7FA),
@@ -81,6 +92,43 @@ private val appShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+/** The accent colors to choose from, with the shade for the dark and for the light theme. Blue is the original palette. */
+internal enum class Accent(val title: String, val dark: Color, val light: Color) {
+    BLUE("Синий", Color(0xFF3A80FA), Color(0xFF2F6FE8)),
+    VIOLET("Фиолетовый", Color(0xFF9B6BFF), Color(0xFF6E40E0)),
+    PINK("Розовый", Color(0xFFFF5C9A), Color(0xFFD6336C)),
+    RED("Красный", Color(0xFFFF5A52), Color(0xFFD32F2F)),
+    ORANGE("Оранжевый", Color(0xFFFF8A3D), Color(0xFFE0661A)),
+    YELLOW("Жёлтый", Color(0xFFFFCC00), Color(0xFFB88A00)),
+    GREEN("Зелёный", Color(0xFF3DD68C), Color(0xFF1E9E5A)),
+    TEAL("Бирюзовый", Color(0xFF2EC4C9), Color(0xFF00838F)),
+}
+
+// Another accent tints the containers of the palette the way blue does; bright accents get dark text and icons.
+private fun colors(dark: Boolean, accent: Accent): ColorScheme {
+    val base = if (dark) darkColors else lightColors
+    if (accent == Accent.BLUE) return base
+    val primary = if (dark) accent.dark else accent.light
+    val container = lerp(base.background, primary, if (dark) 0.16f else 0.12f)
+    val onContainer = lerp(primary, if (dark) Color.White else Color.Black, 0.6f)
+    return base.copy(
+        primary = primary,
+        onPrimary = if (primary.luminance() > 0.36f) Color.Black else Color.White,
+        primaryContainer = container,
+        onPrimaryContainer = onContainer,
+        secondary = lerp(primary, if (dark) Color.White else Color.Black, 0.35f),
+        secondaryContainer = container,
+        onSecondaryContainer = onContainer,
+    )
+}
+
 @Composable
-internal fun AppTheme(dark: Boolean, content: @Composable () -> Unit) =
-    MaterialTheme(if (dark) darkColors else lightColors, appShapes, appTypography, content)
+internal fun AppTheme(
+    dark: Boolean,
+    accent: Accent = Accent.BLUE,
+    glass: Boolean = false,
+    bottomInset: State<Dp> = noInset,
+    content: @Composable () -> Unit,
+) = MaterialTheme(remember(dark, accent) { colors(dark, accent) }, appShapes, appTypography) {
+    CompositionLocalProvider(LocalGlass provides glass, LocalBottomInset provides if (glass) bottomInset else noInset, content = content)
+}

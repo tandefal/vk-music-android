@@ -1,6 +1,7 @@
 package local.vkprototype.vkweb
 
 import android.util.Xml
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -25,7 +26,8 @@ internal suspend fun downloadVkCover(row: MusicRow, cover: File, userAgent: Stri
     }
 }
 
-private suspend fun readManifest(uri: URI, expectedSeconds: Long, userAgent: String): Pair<URI, Long> {
+/** The one audio file of a DASH stream, or null when it comes only in parts. */
+private suspend fun readManifest(uri: URI, expectedSeconds: Long, userAgent: String): Pair<URI, Long>? {
     val connection = uri.toURL().openConnection() as HttpURLConnection
     try {
         connection.instanceFollowRedirects = false
@@ -53,11 +55,13 @@ private suspend fun readManifest(uri: URI, expectedSeconds: Long, userAgent: Str
     }
 }
 
-internal fun parseVkManifest(bytes: ByteArray, uri: URI, expectedSeconds: Long): Pair<URI, Long> {
+internal fun parseVkManifest(bytes: ByteArray, uri: URI, expectedSeconds: Long): Pair<URI, Long>? {
     val xml = Xml.newPullParser()
     xml.setInput(bytes.inputStream(), null)
     var duration = 0L
     var periods = 0
+    var adaptationMime: String? = null
+    var adaptationCodecs: String? = null
     var representation: AudioRepresentation? = null
     var selected: AudioRepresentation? = null
     fun attribute(name: String) = xml.getAttributeValue(null, name)
@@ -71,8 +75,14 @@ internal fun parseVkManifest(bytes: ByteArray, uri: URI, expectedSeconds: Long):
                 }
                 "Period" -> periods++
                 "ContentProtection" -> throw IOException("VK audio source requires content protection")
-                "Representation" -> if (attribute("mimeType") == "audio/mp4" && attribute("codecs") == "mp4a.40.2") {
-                    representation = AudioRepresentation(attribute("bandwidth")?.toLongOrNull() ?: Long.MAX_VALUE)
+                "AdaptationSet" -> {
+                    adaptationMime = attribute("mimeType")
+                    adaptationCodecs = attribute("codecs")
+                }
+                // Any audio codec plays; AAC-LC, which every phone decodes, goes first.
+                "Representation" -> if ((attribute("mimeType") ?: adaptationMime)?.startsWith("audio/") == true) {
+                    representation = AudioRepresentation(attribute("bandwidth")?.toLongOrNull() ?: Long.MAX_VALUE,
+                        aac = (attribute("codecs") ?: adaptationCodecs) == "mp4a.40.2")
                 }
                 "BaseURL" -> representation?.let { it.base = xml.nextText().trim() }
                 "SegmentBase" -> representation?.segmentBase = true
@@ -80,27 +90,28 @@ internal fun parseVkManifest(bytes: ByteArray, uri: URI, expectedSeconds: Long):
             XmlPullParser.END_TAG -> if (xml.name == "Representation") {
                 val current = representation
                 if (current?.segmentBase == true && !current.base.isNullOrBlank() &&
-                    (selected == null || current.bandwidth < selected.bandwidth)
+                    (selected == null || compareValuesBy(current, selected, { !it.aac }, { it.bandwidth }) < 0)
                 ) selected = current
                 representation = null
             }
         }
         xml.nextToken()
     }
-    if (periods != 1 || duration <= 0 || expectedSeconds <= 0 || abs(duration - expectedSeconds * 1_000) > 2_000) {
+    if (periods != 1) return null
+    if (duration <= 0 || expectedSeconds <= 0 || abs(duration - expectedSeconds * 1_000) > 2_000) {
         throw IOException("VK audio duration does not match the track")
     }
-    val source = selected?.base?.let { offlineUrl(uri.resolve(it).toString(), audioHosts) }
-        ?: throw IOException("VK audio file is unavailable")
+    val source = selected?.base?.let { offlineUrl(uri.resolve(it).toString(), audioHosts) } ?: return null
     if (source.rawQuery.orEmpty().split('&').any { it.substringBefore('=') == "bytes" }) {
         throw IOException("VK returned a partial audio file")
     }
     return source to duration
 }
 
-private data class AudioRepresentation(val bandwidth: Long, var base: String? = null, var segmentBase: Boolean = false)
+private data class AudioRepresentation(val bandwidth: Long, val aac: Boolean, var base: String? = null, var segmentBase: Boolean = false)
 
-internal val audioHosts = setOf("vkuser.net", "okcdn.ru")
+// DASH streams come from vkuser and okcdn, MP3 files and HLS parts from vkuseraudio.
+internal val audioHosts = setOf("vkuser.net", "okcdn.ru", "vkuseraudio.ru", "vkuseraudio.net")
 
 internal fun offlineUrl(text: String, hosts: Set<String>): URI? {
     val uri = runCatching { URI(text) }.getOrNull() ?: return null
@@ -160,16 +171,64 @@ internal suspend fun downloadFile(
     throw IOException("Too many redirects for offline file")
 }
 
-/** An audio link; [hosts] are the only ones allowed to serve it, also after a redirect. */
-internal class VkStream(val uri: URI, val duration: Long, val userAgent: String, val hosts: Set<String>)
+/** A playlist of parts, which Media3 plays and saving joins into one file. */
+internal enum class VkManifest { HLS, DASH }
 
-internal suspend fun resolveSource(track: JSONObject, userAgent: String): Pair<URI, Long> {
-    val streams = track.getJSONArray("audio_streams")
-    val manifest = (0 until streams.length()).firstNotNullOfOrNull { index ->
-        streams.optJSONObject(index)?.takeIf { it.optString("type") == "dash" }
-            ?.optString("url")?.let { offlineUrl(it, audioHosts) }
-    } ?: throw IOException("VK audio source is unavailable")
-    return withContext(Dispatchers.IO) {
-        readManifest(manifest, track.getLong("duration"), userAgent)
+/** An audio link; [hosts] are the only ones allowed to serve it, also after a redirect. */
+internal class VkStream(
+    val uri: URI, val duration: Long, val userAgent: String, val hosts: Set<String>, val manifest: VkManifest? = null,
+)
+
+internal enum class VkLinkKind { DASH, HLS, FILE }
+
+internal class VkLink(val uri: URI, val kind: VkLinkKind, val lossless: Boolean)
+
+private val audioFiles = setOf("mp3", "aac", "m4a", "mp4", "flac", "ogg", "opus", "webm")
+
+/** The audio links VK gave for the track on its own hosts: `audio_streams` in its order, then `url`. */
+internal fun vkAudioLinks(track: JSONObject): List<VkLink> {
+    val streams = track.optJSONArray("audio_streams")
+    val given = (0 until (streams?.length() ?: 0)).mapNotNull { streams?.optJSONObject(it) }
+        .map { it.optString("type").lowercase() to it.optString("url") } + ("" to track.optString("url"))
+    return given.mapNotNull { (type, text) ->
+        val uri = offlineUrl(text, audioHosts) ?: return@mapNotNull null
+        val extension = uri.path.orEmpty().substringAfterLast('/').substringAfterLast('.', "").lowercase()
+        val kind = when {
+            type == "dash" || extension == "mpd" -> VkLinkKind.DASH
+            type == "hls" || extension == "m3u8" -> VkLinkKind.HLS
+            type in audioFiles || extension in audioFiles -> VkLinkKind.FILE
+            else -> return@mapNotNull null
+        }
+        VkLink(uri, kind, type == "flac" || extension == "flac")
     }
+}
+
+/**
+ * The track as one file where VK has it so, which needs no joining: the file of a DASH stream first, then a plain audio
+ * file, lossless last as the heaviest. Otherwise Media3 plays HLS or DASH in parts.
+ */
+internal suspend fun resolveSource(track: JSONObject, userAgent: String): VkStream {
+    val seconds = track.getLong("duration")
+    val links = vkAudioLinks(track)
+    var failure: Exception? = null
+    var parted: URI? = null
+    for (link in links.filter { it.kind == VkLinkKind.DASH }) {
+        try {
+            val file = withContext(Dispatchers.IO) { readManifest(link.uri, seconds, userAgent) }
+            if (file != null) return VkStream(file.first, file.second, userAgent, audioHosts)
+            parted = parted ?: link.uri
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // A failed manifest leaves the other links a chance; with none left, its error tells why the track did not play.
+            failure = failure ?: error
+        }
+    }
+    val whole = seconds * 1_000
+    links.filter { it.kind == VkLinkKind.FILE }.minByOrNull { it.lossless }
+        ?.let { return VkStream(it.uri, whole, userAgent, audioHosts) }
+    links.firstOrNull { it.kind == VkLinkKind.HLS }
+        ?.let { return VkStream(it.uri, whole, userAgent, audioHosts, VkManifest.HLS) }
+    parted?.let { return VkStream(it, whole, userAgent, audioHosts, VkManifest.DASH) }
+    throw failure ?: IOException("VK audio source is unavailable")
 }

@@ -16,6 +16,16 @@ class PlaybackProbeServiceTest {
         assertNull(pendingPlaybackIntent(VkPlayerCommand.NEXT, true))
     }
 
+    @Test fun onlyFailuresOfTheTrackItselfAreSkipped() {
+        assertTrue(trackFault(java.io.IOException("VK audio source is unavailable")))
+        assertTrue(trackFault(org.json.JSONException("No value for audio_streams")))
+        assertFalse(trackFault(java.net.UnknownHostException("api.vk.ru")))
+        assertFalse(trackFault(java.net.ConnectException()))
+        assertFalse(trackFault(java.net.SocketTimeoutException()))
+        assertFalse(trackFault(local.vkprototype.vkweb.VkApiError(6)))
+        assertFalse(trackFault(local.vkprototype.vkweb.VkListLoginRequired()))
+    }
+
     @Test fun removedCurrentTrackAdvancesAtRemovedIndexAndCanWrap() {
         val queue = listOf("a", "c")
         assertEquals("c", adjacent(queue, null, 1, false, removedIndex = 1))
