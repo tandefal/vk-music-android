@@ -1,6 +1,8 @@
 package local.vkprototype.playback
 
 import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Handler
@@ -75,12 +77,31 @@ internal class NativePlayer(
         }
     }
 
-    fun play(item: OfflineTrack, coverUrl: String? = null, start: Boolean = true) =
-        prepare(item.title, item.artist, item, null, coverUrl, start)
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+    /** Requested and not lost for good; [interrupted] while another app has its turn, such as a call. */
+    private var focused = false
+    private var interrupted = false
+    private var resumeOnGain = false
+    private var ducked = false
+    private val unduck = Runnable { duck(false) }
+
+    /**
+     * One request for all tracks: each track's own player gave the focus up between tracks, and Android Auto took it.
+     * «Pauses when ducked» keeps Android from lowering the music by itself: the app lowers it and always brings it back.
+     */
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(attributes.audioAttributesV21.audioAttributes)
+        .setWillPauseWhenDucked(true)
+        .setOnAudioFocusChangeListener(::focusChanged, handler)
+        .build()
+
+    fun play(item: OfflineTrack, coverUrl: String? = null, start: Boolean = true, startAt: Long = 0) =
+        prepare(item.title, item.artist, item, null, coverUrl, start, startAt = startAt)
 
     /** [whole] fetches the full track at once for auto-download, which then copies it from the stream cache. */
-    fun stream(row: MusicRow, source: VkStream, start: Boolean, whole: Boolean) {
-        prepare(row.title, row.artist, null, source, row.cover, start, whole, row.key)
+    fun stream(row: MusicRow, source: VkStream, start: Boolean, whole: Boolean, startAt: Long = 0) {
+        prepare(row.title, row.artist, null, source, row.cover, start, whole, row.key, startAt)
         if (engine != null) streaming = row.key to source
     }
 
@@ -105,7 +126,7 @@ internal class NativePlayer(
 
     private fun prepare(
         title: String, artist: String, file: OfflineTrack?, stream: VkStream?,
-        coverUrl: String?, start: Boolean, whole: Boolean = false, key: String = "",
+        coverUrl: String?, start: Boolean, whole: Boolean = false, key: String = "", startAt: Long = 0,
     ) {
         releaseEngine()
         error = null
@@ -134,7 +155,8 @@ internal class NativePlayer(
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setForceLowestBitrate(true).build()
             }
             engine = player
-            player.setAudioAttributes(AudioAttributes.DEFAULT, true)
+            player.setAudioAttributes(attributes, false)
+            player.volume = if (ducked) DUCK_VOLUME else 1f
             player.setWakeMode(if (stream == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
             refreshEqualizer()
             player.setHandleAudioBecomingNoisy(true)
@@ -159,6 +181,11 @@ internal class NativePlayer(
                     if (playbackState == Player.STATE_ENDED && !move(1, false, shuffle)) player.pause()
                 }
 
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    // The car or the headphones went away during a call: the music must not come back through the loudspeaker.
+                    if (engine === player && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) resumeOnGain = false
+                }
+
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (engine !== player) return
                     handler.removeCallbacks(update)
@@ -172,8 +199,8 @@ internal class NativePlayer(
                     if (stream == null || !network || !onStreamLost()) fail()
                 }
             })
-            player.setMediaItem(item)
-            player.playWhenReady = start
+            player.setMediaItem(item, startAt)
+            player.playWhenReady = start && takeFocus()
             player.prepare()
             refresh()
         } catch (_: RuntimeException) {
@@ -187,8 +214,8 @@ internal class NativePlayer(
     fun command(command: VkPlayerCommand, permille: Int) {
         when (command) {
             VkPlayerCommand.PLAY, VkPlayerCommand.PLAY_FIRST -> resume()
-            VkPlayerCommand.TOGGLE_PLAYBACK -> if (engine?.playWhenReady == true) engine?.pause() else resume()
-            VkPlayerCommand.PAUSE -> engine?.pause()
+            VkPlayerCommand.TOGGLE_PLAYBACK -> if (engine?.playWhenReady == true) pause() else resume()
+            VkPlayerCommand.PAUSE -> pause()
             VkPlayerCommand.PREVIOUS -> move(-1, true, shuffle)
             VkPlayerCommand.NEXT -> move(1, true, shuffle)
             VkPlayerCommand.SEEK -> engine?.takeIf { ready }?.let {
@@ -251,8 +278,64 @@ internal class NativePlayer(
 
     private fun resume() {
         val player = engine ?: return
+        if (!takeFocus()) return
         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
         player.play()
+    }
+
+    /** A pause by hand stays after a call or another app's turn ends. */
+    private fun pause() {
+        resumeOnGain = false
+        engine?.pause()
+    }
+
+    /** Asks again after another app's turn began: Android then refuses during a call, and gives the sound back otherwise. */
+    private fun takeFocus(): Boolean {
+        if (focused && !interrupted) return true
+        if (audio.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        focused = true
+        interrupted = false
+        resumeOnGain = false
+        duck(false)
+        return true
+    }
+
+    private fun focusChanged(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                interrupted = false
+                duck(false)
+                if (resumeOnGain) engine?.play()
+                resumeOnGain = false
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> duck(true)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                interrupted = true
+                resumeOnGain = resumeOnGain || engine?.playWhenReady == true
+                engine?.pause()
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                engine?.pause()
+                releaseFocus()
+            }
+        }
+    }
+
+    private fun duck(on: Boolean) {
+        ducked = on
+        handler.removeCallbacks(unduck)
+        // The sound comes back with the focus; the timer covers a navigator or a car that never gives the focus back.
+        if (on) handler.postDelayed(unduck, DUCK_LIMIT_MS)
+        engine?.volume = if (on) DUCK_VOLUME else 1f
+    }
+
+    /** The end of playback, not of a track: only then the app gives the sound up. */
+    fun releaseFocus() {
+        audio.abandonAudioFocusRequest(focusRequest)
+        focused = false
+        interrupted = false
+        resumeOnGain = false
+        duck(false)
     }
 
     fun fail() {
@@ -278,6 +361,12 @@ internal class NativePlayer(
 
 /** Far longer than a track, so with auto-download the player fetches the whole track (ExoPlayer still caps the bytes). */
 private const val WHOLE_TRACK_MS = 30 * 60_000
+
+/** The level ExoPlayer itself lowered the music to under a navigator's prompt. */
+private const val DUCK_VOLUME = 0.2f
+
+/** Longer than a navigator's prompt: lowered music comes back by then even if nobody returns the focus. */
+private const val DUCK_LIMIT_MS = 8_000L
 
 /** The cache key follows the track, not its link: VK and Yandex sign every link anew. */
 internal fun streamKey(key: String, stream: VkStream) = "$key:${stream.duration}"

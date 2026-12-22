@@ -60,6 +60,21 @@ class VkMusicTest {
         assertEquals(1_001, page.nextPage?.offset)
     }
 
+    @Test fun aPageByOffsetGoesOnUntilTheLastTrackVkCounted() {
+        val response = JSONObject("""
+            {"count":203,"items":[{"owner_id":1,"id":1,"title":"One","artist":"A","duration":61},
+              {"owner_id":1,"id":2,"title":""},{"owner_id":1,"id":3,"title":"Three","artist":"A","duration":61}]}
+        """.trimIndent())
+        val page = parseVkAudioPage(response, 100)
+        // A track without a title is left out but keeps its place in the count.
+        assertEquals(listOf("1_1" to 100, "1_3" to 102), page.rows.map { it.key to it.index })
+        assertEquals(103, page.nextPage?.offset)
+        assertNull(page.nextPage?.block)
+
+        assertNull(parseVkAudioPage(response, 200).nextPage)
+        assertNull(parseVkAudioPage(JSONObject("""{"count":203,"items":[]}"""), 100).nextPage)
+    }
+
     @Test fun trackIdsBelongToTheExactAudioVkReturned() {
         val ids = parseVkTrackIds(org.json.JSONArray("""
             [{"owner_id":-5,"id":7,"track_id":42},{"owner_id":1,"id":2},{"owner_id":1,"id":3,"track_id":0},{"id":4,"track_id":9}]

@@ -58,6 +58,9 @@ internal class VkMusicListClient {
                     if (cursor?.block != null && cursor.from != null) {
                         val response = api("catalog.getBlockItems", "block_id" to cursor.block, "start_from" to cursor.from)
                         parseLibraryPage(response, response.getJSONObject("block"), cursor)
+                    } else if (cursor != null) {
+                        // An offset alone asks for long pages, for the car: the catalog of the screen starts with 15 tracks.
+                        parseVkAudioPage(api("audio.get", "count" to audioPage.toString(), "offset" to offset.toString()), offset)
                     } else {
                         val sectionId = libraryId ?: librarySectionId(api("catalog.getAudio", "need_blocks" to "0"))
                         val response = api("catalog.getSection", "section_id" to sectionId)
@@ -84,13 +87,9 @@ internal class VkMusicListClient {
                 MusicSource.PLAYLIST -> {
                     if (!playlistKey.matches(key.query)) throw IOException("Invalid VK playlist key")
                     val parts = key.query.split('_')
-                    val response = api("audio.get", *listOfNotNull("owner_id" to parts[0], "playlist_id" to parts[1],
-                        parts.getOrNull(2)?.let { "access_key" to it }, "count" to playlistPage.toString(),
-                        "offset" to offset.toString()).toTypedArray())
-                    val items = response.getJSONArray("items")
-                    val next = offset + items.length()
-                    VkListPage(parseVkAudioRows(items, offset),
-                        VkCursor(next).takeIf { items.length() > 0 && next < response.optInt("count") })
+                    parseVkAudioPage(api("audio.get", *listOfNotNull("owner_id" to parts[0], "playlist_id" to parts[1],
+                        parts.getOrNull(2)?.let { "access_key" to it }, "count" to audioPage.toString(),
+                        "offset" to offset.toString()).toTypedArray()), offset)
                 }
             }
         }
@@ -265,7 +264,7 @@ internal class VkMusicListClient {
         private const val apiQuery = "v=$apiVersion&client_id=$clientId&vk_platform=mvk"
         // One request covers about an hour of the mix, so the stream rarely asks VK for more.
         private const val mixBatch = 20
-        private const val playlistPage = 200
+        private const val audioPage = 200
         private val trackKey = Regex("-?\\d+_\\d+")
         private val accessKey = Regex("[a-zA-Z0-9]{1,100}")
         private val librarySection = Regex("[?&]section=my(?:&|$)")
@@ -305,6 +304,13 @@ internal fun parseLibraryPage(response: JSONObject, block: JSONObject, cursor: V
     val continuation = if (from != null && ids.length() > 0)
         VkCursor(offset + ids.length(), cursor?.block ?: block.getString("id"), from) else null
     return VkListPage(ordered, continuation)
+}
+
+/** A page of `audio.get` from [offset]; the next one starts after every track VK counted, also those left out here. */
+internal fun parseVkAudioPage(response: JSONObject, offset: Int): VkListPage {
+    val items = response.getJSONArray("items")
+    val next = offset + items.length()
+    return VkListPage(parseVkAudioRows(items, offset), VkCursor(next).takeIf { items.length() > 0 && next < response.optInt("count") })
 }
 
 /** Track keys ("owner_id") of an `audio.getById` answer with the shared `track_id` VK gives the recording. */

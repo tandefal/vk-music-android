@@ -48,22 +48,6 @@
             android:name=".playback.CoverProvider"
             android:authorities="${applicationId}.covers"
             android:exported="true" />
-        <!-- The settings behind the gear of Android Auto; its host check lets in only Google's car hosts. -->
-        <service
-            android:name=".playback.CarSettingsService"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="androidx.car.app.CarAppService" />
-                <category android:name="androidx.car.app.category.SETTINGS" />
-            </intent-filter>
-        </service>
-        <receiver
-            android:name=".playback.CarSettingsReceiver"
-            android:exported="false" />
-        <!-- Level 7 brought the header of the settings list. -->
-        <meta-data
-            android:name="androidx.car.app.minCarApiLevel"
-            android:value="7" />
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />

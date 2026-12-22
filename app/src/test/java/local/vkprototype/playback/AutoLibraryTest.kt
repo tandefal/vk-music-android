@@ -27,6 +27,18 @@ class AutoLibraryTest {
         assertEquals("" to "vk:MIX:", splitAutoTrackId("vk:MIX:"))
     }
 
+    @Test fun aLongListGoesOnInAFolderOfItsOwn() {
+        assertEquals(200 to "vk:COLLECTION:", splitAutoMoreId(autoMoreId(200, "vk:COLLECTION:")))
+        assertEquals(100 to "yandex:SEARCH:a|+b", splitAutoMoreId(autoMoreId(100, "yandex:SEARCH:a|+b")))
+        assertEquals(0 to "vk:SEARCH:1|2", splitAutoMoreId("vk:SEARCH:1|2"))
+    }
+
+    @Test fun theDownloadButtonNamesWhatItsTapDoes() {
+        assertEquals("Выключить скачивание при прослушивании", autoDownloadAction(on = true).name)
+        assertEquals("Включить скачивание при прослушивании", autoDownloadAction(on = false).name)
+        assertNotEquals(autoDownloadAction(on = true).icon, autoDownloadAction(on = false).icon)
+    }
+
     @Test fun carButtonsFollowThePhonePlayer() {
         val vk = MusicRow("-1_2", 0, "Song", "Artist", "3:00")
         val yandex = vk.copy(key = "ym:42")

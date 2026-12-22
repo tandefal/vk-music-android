@@ -15,8 +15,8 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.5.1"
+        versionCode = 19
+        versionName = "0.5.2"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }
 
@@ -56,8 +56,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.8.0")
     // The media browser of Android Auto: the platform one has no search, which the car asks through this library.
     implementation("androidx.media:media:1.7.0")
-    // The settings screen behind the gear of Android Auto: the only way the car gives an app a switch that turns in place.
-    implementation("androidx.car.app:app:1.8.0")
     implementation(platform("androidx.compose:compose-bom:2025.12.00"))
     implementation("androidx.activity:activity-compose:1.12.2")
     implementation("androidx.webkit:webkit:1.16.0")

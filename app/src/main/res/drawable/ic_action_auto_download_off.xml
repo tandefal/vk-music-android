@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <group android:translateY="960">
+        <!-- The gap along the slash, as in the crossed-out Material icons. -->
+        <group>
+            <clip-path android:pathData="M127.3,-960L960,-960L960,-127.3Z M0,-832.7L0,0L832.7,0Z" />
+            <path
+                android:pathData="M330,-780V-430M220,-540L330,-430L440,-540M140,-330V-180H520V-330M600,-520L720,-840L840,-520M640,-627H800"
+                android:strokeColor="#FFFFFFFF"
+                android:strokeWidth="80"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round" />
+        </group>
+        <path
+            android:pathData="M180,-780L780,-180"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="80"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

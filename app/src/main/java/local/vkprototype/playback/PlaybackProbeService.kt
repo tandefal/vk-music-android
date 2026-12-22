@@ -35,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import local.vkprototype.R
@@ -134,6 +135,12 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     private lateinit var libraryStartup: Job
     private var retrySaveAt = 0L
     private var yandexEnabled = false
+    private var last: LastTrack? = null
+    private val lastFile by lazy { File(filesDir, "last-track.json") }
+    /** The track, whether it plays and its half-minute when [last] was saved, so a killed app loses half a minute at most. */
+    private var savedPlace: Triple<String?, Boolean, Long>? = null
+    /** Outlives [work], so the place saved while the service closes still reaches the disk; one write at a time, in order. */
+    private val saves = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
     val yandex by lazy { YandexMusic(applicationContext, work) }
 
     private data class Card(val title: String, val artist: String, val duration: Long?,
@@ -145,6 +152,13 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
             val playing = player.state
             if (autoDownload && player.isPlaying) autoSave()
             if (player.isPlaying) prefetch()
+            // Until its length is known a track has not started, and the place saved before stays.
+            val place = playing?.takeIf { it.durationMs != null }
+                ?.let { Triple(online?.row?.key ?: player.track?.key, it.playing, (it.positionMs ?: 0) / 30_000) }
+            if (place != null && place != savedPlace) {
+                savedPlace = place
+                rememberPlace()
+            }
             val pending = online?.takeIf { playing == null && playbackJob?.isActive == true }
             val state = playing ?: pending?.row?.let { row ->
                 OnlinePlayer(row.title, row.artist, null, null, "", "", false, false, false, row.cover, null, null)
@@ -179,8 +193,19 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         super.onCreate()
         // The token carries only the platform session, so Android Auto reads its state directly, as the notification does.
         sessionToken = MediaSessionCompat.Token.fromToken(browserSession.sessionToken)
+        showIdle()
         playbackCache.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".m4a") }.forEach(File::delete)
-        libraryStartup = work.launch { favorites = library.readAtStartup() }
+        libraryStartup = work.launch {
+            favorites = library.readAtStartup()
+            last = withContext(Dispatchers.IO) { LastTrack.read(lastFile) }
+            // Read here too: Play may come before the settings below, and a Yandex track plays only while its module is on.
+            yandexEnabled = try {
+                settingsStore.data.first()[yandexEnabledKey] == true
+            } catch (_: IOException) {
+                false
+            }
+            showIdle()
+        }
         work.launch {
             try {
                 settingsStore.data.collect { preferences ->
@@ -188,9 +213,12 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                     val enabled = preferences[yandexEnabledKey] == true
                     // Switching the Yandex module off takes its tracks out of the player at once.
                     if (!enabled && (online?.row?.isYandex == true || player.track?.key?.let(::isYandexKey) == true)) stopProbe()
-                    // Android Auto shows the Yandex tab only while the module is on.
-                    if (enabled != yandexEnabled) notifyChildrenChanged(AUTO_ROOT)
-                    yandexEnabled = enabled
+                    // Android Auto shows the Yandex tab and a last track from there only while the module is on.
+                    if (enabled != yandexEnabled) {
+                        yandexEnabled = enabled
+                        notifyChildrenChanged(AUTO_ROOT)
+                        showIdle()
+                    }
                     // Later writes come from this service, so only the stored value at start-up is read back.
                     if (!equalizerLoaded) {
                         equalizerLoaded = true
@@ -252,9 +280,9 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         }
     }
 
-    fun playOffline(track: OfflineTrack) {
+    fun playOffline(track: OfflineTrack, startAt: Long = 0) {
         played.clear()
-        startOffline(track)
+        startOffline(track, startAt)
     }
 
     /** «Загрузки» as the app shows them: with the Yandex module off its tracks stay on the phone but out of sight. */
@@ -265,16 +293,17 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         return shownDownloads
     }
 
-    private fun startOffline(track: OfflineTrack) {
+    private fun startOffline(track: OfflineTrack, startAt: Long = 0) {
         clearPlayback()
         offlineNotice = null
-        player.play(track)
-        played += track.key
         startMediaControls()
+        player.play(track, startAt = startAt)
+        played += track.key
     }
 
     /** [page] is the list Android Auto showed: the car's lists are not kept in the screen's cache. */
-    fun playOnline(source: MusicSource, query: String, row: MusicRow, page: VkListPage? = null, onResult: (Boolean) -> Unit = {}) {
+    fun playOnline(source: MusicSource, query: String, row: MusicRow, page: VkListPage? = null, startAt: Long = 0,
+                   onResult: (Boolean) -> Unit = {}) {
         val snapshot = if (row.isYandex) yandex.snapshot(MusicListKey(source, query))
         else (session ?: return onResult(false)).listSnapshot(source, query)
         collectionSnapshot = snapshot.takeIf { source == MusicSource.COLLECTION }
@@ -286,7 +315,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val list = page ?: snapshot?.let { VkListPage(it.rows, it.nextPage) }
         // Another track of the same list keeps the later pages the queue has already loaded.
         adoptList(list?.rows.orEmpty().ifEmpty { listOf(row) }, list?.nextPage)
-        playOnlineTrack(OnlineTrack(source, query, row), onResult)
+        playOnlineTrack(OnlineTrack(source, query, row), onResult, startAt = startAt)
     }
 
     /** Takes the fresh first pages of the playing list and keeps the later pages the queue has loaded after them. */
@@ -328,7 +357,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         }
     }
 
-    private fun playOnlineTrack(track: OnlineTrack, onResult: (Boolean) -> Unit = {}, start: Boolean = true, skip: Int = 0) {
+    private fun playOnlineTrack(track: OnlineTrack, onResult: (Boolean) -> Unit = {}, start: Boolean = true, skip: Int = 0,
+                                startAt: Long = 0) {
         if (!track.row.isYandex && session == null) return onResult(false)
         skipDirection = skip
         if (skip == 0) skipped = 0
@@ -353,11 +383,11 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 libraryStartup.join()
                 val saved = favorites.firstOrNull { it.matches(track.row) && it.audio.isFile && it.audio.length() > 0 }
                 if (saved != null) {
-                    player.play(saved, coverUrl = track.row.cover, start = playWhenReady)
+                    player.play(saved, coverUrl = track.row.cover, start = playWhenReady, startAt = startAt)
                 } else {
                     val stream = prepared?.second ?: stream(track.row)
                     ensureActive()
-                    player.stream(track.row, stream, playWhenReady, whole = autoDownload && track.source in keptLists)
+                    player.stream(track.row, stream, playWhenReady, whole = autoDownload && track.source in keptLists, startAt = startAt)
                 }
                 onResult(player.error == null)
             } catch (error: CancellationException) {
@@ -414,6 +444,59 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val playing = online ?: return
         val row = listedRow(playing)
         favorites.firstOrNull { it.matches(row) }?.let { removeOffline(listOf(it)) } ?: saveTrack(row)
+    }
+
+    /** The switch «Скачивать при прослушивании» of the settings; the button follows it with the next refresh. */
+    private fun toggleAutoDownload() {
+        work.launch {
+            try {
+                settingsStore.edit { it[autoDownloadKey] = it[autoDownloadKey] != true }
+            } catch (_: IOException) {
+                // The button goes on showing the state that is still stored.
+            }
+        }
+    }
+
+    /** Saves what plays and where, for [resumeLast]. */
+    private fun rememberPlace() {
+        val state = player.state ?: return
+        val duration = state.durationMs ?: return
+        val playing = online
+        val row = playing?.row ?: player.track?.let { MusicRow(it.key, 0, it.title, it.artist, "", trackId = it.trackId) } ?: return
+        var rows = if (playing != null) onlineQueue else emptyList()
+        var at = rows.indexOfFirst { it.sameRecording(row) }
+        if (at < 0) {
+            // A download has no queue of its own, and a track just taken out of My Music goes back to its place.
+            at = removedIndex ?: 0
+            rows = rows.take(at) + row + rows.drop(at)
+        }
+        // A track left at its very end starts again.
+        val position = state.positionMs?.takeIf { it < duration - 3_000 } ?: 0
+        val place = LastTrack(playing?.source, playing?.query.orEmpty(), rows, at, queueCursor?.offset, player.shuffled,
+            position, duration).trimmed()
+        last = place
+        saves.launch { place.write(lastFile) }
+    }
+
+    /** The last track while it can still play: not a deleted download and not Yandex Music with its module off. */
+    private val resumable: LastTrack? get() = last?.takeIf { place ->
+        if (place.source == null) shownDownloads.any { it.key == place.row.key } else yandexEnabled || !place.row.isYandex
+    }
+
+    /** Play with nothing loaded, as after a long break: the last track goes on from its place with its queue. */
+    private fun resumeLast() {
+        val place = resumable ?: return
+        if (place.shuffle != player.shuffled) player.mode(false)
+        if (place.source == null) return playOffline(favorites.first { it.key == place.row.key }, place.positionMs)
+        if (!place.row.isYandex) vkSession() else work.launch {
+            // The heart in the car needs the likes, which otherwise load only with the tab of Yandex Music.
+            try {
+                yandex.awaitPlaylists()
+            } catch (_: IOException) {
+                // The track plays all the same; the tab loads the likes later.
+            }
+        }
+        playOnline(place.source, place.query, place.row, VkListPage(place.rows, place.next?.let { VkCursor(it) }), place.positionMs)
     }
 
     private fun collectionChanged(row: MusicRow, added: Boolean) {
@@ -728,6 +811,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                     library.remove(track)
                     favorites = favorites - track
                 }
+                showIdle()
                 offlineNotice = if (single) "Трек удалён с телефона" else "Загрузки удалены"
             } catch (error: CancellationException) {
                 throw error
@@ -769,6 +853,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     }
 
     fun stopProbe() {
+        rememberPlace()
         clearPlayback()
         releaseMediaSession()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -777,6 +862,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
 
     override fun onDestroy() {
         work.cancel()
+        rememberPlace()
         clearPlayback()
         releaseMediaSession()
         browserSession.release()
@@ -816,6 +902,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         if (mediaSession != null) return
         try {
             startForegroundService(Intent(this, PlaybackProbeService::class.java).setAction(START))
+            // At once and not when START arrives: in the background Android gives the sound only to a foreground service.
+            startMediaSession()
         } catch (_: IllegalStateException) {
             // Android can deny a foreground start if the Activity has already left the screen.
         }
@@ -831,9 +919,9 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
             ),
         )
         val owner = browserSession.apply { isActive = true }
+        startForeground(NOTIFICATION_ID, notification(owner, null))
         mediaSession = owner
         emptySince = SystemClock.elapsedRealtime()
-        startForeground(NOTIFICATION_ID, notification(owner, null))
         handler.post(refreshControls)
     }
 
@@ -842,7 +930,13 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         MediaSession(this, CHANNEL_ID).apply {
             setSessionActivity(openApp())
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = dispatch(VkPlayerCommand.PLAY)
+                override fun onPlay() {
+                    work.launch {
+                        // With music autostart on, Android Auto presses Play before the last track has been read.
+                        libraryStartup.join()
+                        if (online == null && player.track == null && !mixStarting) resumeLast() else command(VkPlayerCommand.PLAY, 0) {}
+                    }
+                }
                 override fun onPause() = dispatch(VkPlayerCommand.PAUSE)
                 override fun onSkipToPrevious() = dispatch(VkPlayerCommand.PREVIOUS)
                 override fun onSkipToNext() = dispatch(VkPlayerCommand.NEXT)
@@ -852,6 +946,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                         STOP -> stopProbe()
                         CAR_LIKE -> carLike()
                         CAR_SAVE -> carSave()
+                        CAR_AUTO_DOWNLOAD -> toggleAutoDownload()
                     }
                 }
                 override fun onSeekTo(pos: Long) {
@@ -865,17 +960,50 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 }
                 override fun onPlayFromSearch(query: String?, extras: Bundle?) = auto.playFromSearch(query.orEmpty())
             }, handler)
-            setPlaybackState(idleState())
         }
     }
 
-    private fun idleState(): PlaybackState = PlaybackState.Builder().setActions(LIBRARY_ACTIONS)
-        .setState(PlaybackState.STATE_NONE, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f).build()
+    /** While nothing plays, the car's card holds the last track, paused where it stopped, or offers to open the app. */
+    private fun showIdle() {
+        if (mediaSession != null) return
+        val place = resumable
+        artworkJob?.cancel()
+        if (place == null) {
+            browserSession.setMetadata(null)
+            browserSession.setPlaybackState(PlaybackState.Builder().setActions(LIBRARY_ACTIONS)
+                .setState(PlaybackState.STATE_NONE, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f).build())
+            return
+        }
+        val row = place.row
+        browserSession.setMetadata(metadata(row.title, row.artist, place.durationMs, null))
+        browserSession.setPlaybackState(PlaybackState.Builder()
+            .setActions(LIBRARY_ACTIONS or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE)
+            .setState(PlaybackState.STATE_PAUSED, place.positionMs, 0f).build())
+        artworkJob = work.launch {
+            val cover = loadTrackArtwork(row.cover, favorites.firstOrNull { it.matches(row) }?.cover) ?: return@launch
+            if (mediaSession == null) browserSession.setMetadata(metadata(row.title, row.artist, place.durationMs, cover))
+        }
+    }
 
-    /** Android Auto shows why a track did not start; the screen has the same words as its notice. */
+    private fun metadata(title: String, artist: String, duration: Long?, artwork: Bitmap?): MediaMetadata = MediaMetadata.Builder()
+        .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+        .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+        .apply {
+            duration?.let { putLong(MediaMetadata.METADATA_KEY_DURATION, it) }
+            artwork?.let {
+                putBitmap(MediaMetadata.METADATA_KEY_ART, it)
+                putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
+            }
+        }.build()
+
+    /** Android Auto shows why a track did not start, then the last track again; the screen has the same words as its notice. */
     fun reportError(message: String) {
         browserSession.setPlaybackState(PlaybackState.Builder().setActions(LIBRARY_ACTIONS).setErrorMessage(message)
             .setState(PlaybackState.STATE_ERROR, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f).build())
+        work.launch {
+            delay(12_000)
+            showIdle()
+        }
     }
 
     private fun openApp(): PendingIntent =
@@ -965,16 +1093,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val cardChanged = card != shownCard
         if (cardChanged) {
             shownCard = card
-            owner.setMetadata(MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, card.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, card.artist)
-                .apply {
-                    card.duration?.let { putLong(MediaMetadata.METADATA_KEY_DURATION, it) }
-                    card.artwork?.let {
-                        putBitmap(MediaMetadata.METADATA_KEY_ART, it)
-                        putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
-                    }
-                }.build())
+            owner.setMetadata(metadata(card.title, card.artist, card.duration, card.artwork))
         }
         var actions = PlaybackState.ACTION_STOP or LIBRARY_ACTIONS
         if (state.canPlay) actions = actions or PlaybackState.ACTION_PLAY
@@ -991,7 +1110,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         }
         owner.setPlaybackState(PlaybackState.Builder()
             .setActions(actions)
-            .apply { carButtons().forEach { addCustomAction(it.action, it.name, it.icon) } }
+            .apply { (carButtons() + autoDownloadAction(autoDownload)).forEach { addCustomAction(it.action, it.name, it.icon) } }
             .addCustomAction(STOP, getString(R.string.stop_playback), STOP_ICON)
             .setState(playback, player.positionMs ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN,
                 if (playback == PlaybackState.STATE_PLAYING) 1f else 0f)
@@ -1001,17 +1120,14 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
 
     private fun releaseMediaSession() {
         handler.removeCallbacks(refreshControls)
-        // The session stays for Android Auto and only stops showing a track.
-        mediaSession?.apply {
-            isActive = false
-            setMetadata(null)
-            setPlaybackState(idleState())
-        }
+        mediaSession?.isActive = false
         mediaSession = null
         shownCard = null
         artworkSource = null
         artwork = null
-        artworkJob?.cancel()
+        player.releaseFocus()
+        // The session stays for Android Auto and goes on showing the last track.
+        showIdle()
     }
 
     private companion object {
