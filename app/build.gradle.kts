@@ -15,8 +15,8 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.6.4"
+        versionCode = 25
+        versionName = "0.6.5"
         testInstrumentationRunner = "local.vkprototype.YouTubeInstrumentation"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }

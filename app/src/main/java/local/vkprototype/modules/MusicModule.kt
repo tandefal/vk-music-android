@@ -91,6 +91,7 @@ internal abstract class MusicModule<C : Any>(
 
     /** One page of a list, also for the player queue; the cursor of the mix never ends. */
     abstract suspend fun loadQueuePage(key: MusicListKey, cursor: VkCursor?): VkListPage
+    protected open suspend fun loadVisiblePage(key: MusicListKey, cursor: VkCursor?): VkListPage = loadQueuePage(key, cursor)
 
     protected abstract suspend fun setLike(row: MusicRow, add: Boolean)
 
@@ -176,7 +177,7 @@ internal abstract class MusicModule<C : Any>(
         if (key.source == MusicSource.SEARCH) lists.keys.filter { it.source == MusicSource.SEARCH && it != key }.forEach(lists::remove)
         loadJob = scope.launch {
             try {
-                val page = loadQueuePage(key, cursor)
+                val page = loadVisiblePage(key, cursor)
                 val previous = lists[key]?.rows.takeIf { cursor != null }.orEmpty()
                 lists[key] = MusicSnapshot(key.source, key.query, (previous + page.rows).distinctBy { it.key }, null, page.nextPage)
                 if (cursor == null) expires[key] = SystemClock.elapsedRealtime() + 60_000

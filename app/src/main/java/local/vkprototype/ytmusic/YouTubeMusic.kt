@@ -1,6 +1,9 @@
 package local.vkprototype.ytmusic
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import local.vkprototype.data.youtubeCookieKey
 import local.vkprototype.modules.Lyrics
@@ -39,15 +42,28 @@ internal class YouTubeMusic(context: Context, scope: CoroutineScope) :
     // and one taken back elsewhere a full one until the next start.
     override val likedCount: Int? get() = null
 
-    override suspend fun loadQueuePage(key: MusicListKey, cursor: VkCursor?): VkListPage {
+    private var visibleProgress by mutableStateOf<Pair<MusicListKey, YouTubeConnectionProgress>?>(null)
+    fun visibleAttempt(key: MusicListKey): String? =
+        visibleProgress?.takeIf { it.first == key }?.second?.attempt?.value
+
+    override suspend fun loadVisiblePage(key: MusicListKey, cursor: VkCursor?): VkListPage {
+        val progress = YouTubeConnectionProgress()
+        visibleProgress = key to progress
+        return try { loadQueuePage(key, cursor, progress) }
+        finally { if (visibleProgress?.second === progress) visibleProgress = null }
+    }
+
+    override suspend fun loadQueuePage(key: MusicListKey, cursor: VkCursor?): VkListPage = loadQueuePage(key, cursor, null)
+
+    private suspend fun loadQueuePage(key: MusicListKey, cursor: VkCursor?, progress: YouTubeConnectionProgress?): VkListPage {
         val offset = cursor?.offset ?: 0
         var start = if (cursor?.from != null) offset else 0
-        var page = page(key, cursor?.from)
+        var page = page(key, cursor?.from, progress)
         // The queue kept from the last start knows its place only by number, so the list is read again up to there.
         while (key.source != MusicSource.MIX && start + page.rows.size <= offset) {
             val next = page.next ?: break
             start += page.rows.size
-            page = page(key, next)
+            page = page(key, next, progress)
         }
         val first = if (key.source == MusicSource.MIX) offset else start
         val end = first + page.rows.size
@@ -56,14 +72,19 @@ internal class YouTubeMusic(context: Context, scope: CoroutineScope) :
             if (page.next != null || key.source == MusicSource.MIX) VkCursor(end, from = page.next) else null)
     }
 
-    private suspend fun page(key: MusicListKey, next: String?): YouTubePage = when (key.source) {
-        MusicSource.MIX -> api { it.mix(next) }
-        MusicSource.CHART -> api { it.chart() }
-        MusicSource.SEARCH -> api { it.search(key.query, next) }
-        // Playlists of YouTube are its collection with the playlist id.
-        MusicSource.COLLECTION, MusicSource.PLAYLIST -> api { it.playlist(key.query.ifEmpty { LIKES }, next) }.also { page ->
-            if (key.query.isEmpty()) liked = liked + page.rows.map { it.key }
+    private suspend fun page(key: MusicListKey, next: String?, progress: YouTubeConnectionProgress? = null): YouTubePage {
+        val page = api { client ->
+            YouTubeTransport.withProgress(progress) {
+                when (key.source) {
+                    MusicSource.MIX -> client.mix(next)
+                    MusicSource.CHART -> client.chart()
+                    MusicSource.SEARCH -> client.search(key.query, next)
+                    MusicSource.COLLECTION, MusicSource.PLAYLIST -> client.playlist(key.query.ifEmpty { LIKES }, next)
+                }
+            }
         }
+        if (key.source in setOf(MusicSource.COLLECTION, MusicSource.PLAYLIST) && key.query.isEmpty()) liked = liked + page.rows.map { it.key }
+        return page
     }
 
     override suspend fun setLike(row: MusicRow, add: Boolean) = api { it.like(row.serviceId, add) }

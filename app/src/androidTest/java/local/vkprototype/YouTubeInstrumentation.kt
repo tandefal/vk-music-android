@@ -10,6 +10,14 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import local.vkprototype.ytmusic.ByeDpiConfigs
+import local.vkprototype.ytmusic.YouTubeMusic
+import local.vkprototype.vkweb.MusicListKey
+import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.playback.audioSource
 import local.vkprototype.playback.copyStream
 import local.vkprototype.ytmusic.YouTubeTransport
@@ -33,7 +41,55 @@ class YouTubeInstrumentation : Instrumentation() {
             val until = SystemClock.elapsedRealtime() + 10_000
             while (cm.activeNetwork == null && SystemClock.elapsedRealtime() < until) SystemClock.sleep(250)
             Log.i(tag, "FOREGROUND_NETWORK=" + (cm.activeNetwork != null))
-            val configCount = runCatching { runBlocking { local.vkprototype.ytmusic.ByeDpiConfigs.refresh(context) } }.getOrDefault(0)
+            // Exercise the same persisted state and listener that drive the screen warning.
+            val prefs = context.getSharedPreferences("youtube-strategies", android.content.Context.MODE_PRIVATE)
+            val previousList = prefs.getString("list", null)
+            val count = java.util.concurrent.atomic.AtomicInteger(-1)
+            lateinit var unsubscribe: () -> Unit
+            runOnMainSync {
+                check(prefs.edit().remove("list").commit())
+                unsubscribe = ByeDpiConfigs.observeDownloads(context) { count.set(it) }
+            }
+            val configCount = try {
+                check(count.get() == 0) { "Missing configurations were not detected" }
+                runBlocking { ByeDpiConfigs.refresh(context) }.also {
+                    waitForIdleSync()
+                    check(it >= 3 && count.get() == it && ByeDpiConfigs.downloadedCount(context) == it) {
+                        "Configuration warning state did not update"
+                    }
+                    result.putBoolean("configuration_warning_state", true)
+                }
+            } catch (error: Throwable) {
+                if (previousList != null) prefs.edit().putString("list", previousList).commit()
+                throw error
+            } finally { runOnMainSync { unsubscribe() } }
+
+            val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            try {
+                lateinit var music: YouTubeMusic
+                val chart = MusicListKey(MusicSource.CHART)
+                runOnMainSync { music = YouTubeMusic(context, listScope) }
+                val readyUntil = SystemClock.elapsedRealtime() + 10_000
+                while (!music.ready && SystemClock.elapsedRealtime() < readyUntil) SystemClock.sleep(20)
+                runOnMainSync { music.selectList(chart, refresh = true) }
+                var loading = false
+                var attempt = false
+                val chartUntil = SystemClock.elapsedRealtime() + 60_000
+                while (SystemClock.elapsedRealtime() < chartUntil) {
+                    var done = false
+                    runOnMainSync {
+                        loading = loading || music.isLoading(chart)
+                        attempt = attempt || music.visibleAttempt(chart)?.contains("Попытка") == true
+                        done = !music.isLoading(chart) && (music.snapshot(chart) != null || music.failure(chart) != null)
+                    }
+                    if (done) break
+                    SystemClock.sleep(20)
+                }
+                check(loading && attempt && music.visibleAttempt(chart) == null && !music.isLoading(chart)) { "Chart status not published or cleared" }
+                result.putBoolean("chart_loading_status", true)
+                result.putInt("chart_rows", music.snapshot(chart)?.rows?.size ?: 0)
+                check(music.snapshot(chart) != null) { "Chart request failed" }
+            } finally { listScope.cancel() }
             result.putInt("updated_strategies",configCount)
             Log.i(tag,"CONFIG_UPDATE count=$configCount")
             val client = YouTubeMusicClient { uri -> YouTubeTransport.connection(context, uri) }

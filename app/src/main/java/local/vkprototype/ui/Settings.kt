@@ -152,13 +152,22 @@ internal fun SettingsScreen(
                 if (module.enabled && module.service == MusicService.YOUTUBE) {
                     val context = androidx.compose.ui.platform.LocalContext.current
                     val scope = androidx.compose.runtime.rememberCoroutineScope()
-                    val status = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("Загрузить актуальные настройки") }
+                    val status = androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(
+                            local.vkprototype.ytmusic.ByeDpiConfigs.downloadedCount(context).let {
+                                if (it == 0) "Конфигурации не загружены" else "Загружено: $it вариантов"
+                            }
+                        )
+                    }
                     SettingRow(AppIcons.Refresh, "Обновить конфигурации YouTube", status.value,
                         Modifier.clickable(enabled = status.value != "Обновление…", role = Role.Button) {
                             status.value = "Обновление…"
                             scope.launch {
                                 status.value = try { "Обновлено: "+local.vkprototype.ytmusic.ByeDpiConfigs.refresh(context)+" вариантов" }
-                                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { "Не удалось обновить, прежние настройки сохранены" }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {
+                                    if (local.vkprototype.ytmusic.ByeDpiConfigs.downloadedCount(context) == 0) "Не удалось загрузить конфигурации. Попробуйте через Wi-Fi"
+                                    else "Не удалось обновить, прежние настройки сохранены"
+                                }
                             }
                         })
                 }

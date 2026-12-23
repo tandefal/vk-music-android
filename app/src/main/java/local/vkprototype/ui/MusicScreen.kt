@@ -43,6 +43,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import local.vkprototype.ytmusic.ByeDpiConfigs
+import local.vkprototype.ytmusic.YouTubeMusic
+import local.vkprototype.ytmusic.YouTubeConfigurationUnavailable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -152,6 +155,11 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val services = preferences.services
     val service = preferences.service
     val vk = service == MusicService.VK
+    var youtubeConfigCount by remember(context) { mutableIntStateOf(ByeDpiConfigs.downloadedCount(context)) }
+    DisposableEffect(context) {
+        val unsubscribe = ByeDpiConfigs.observeDownloads(context) { youtubeConfigCount = it }
+        onDispose { unsubscribe() }
+    }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val dark = theme == "Тёмная" || (theme == "Системная" && isSystemInDarkTheme())
@@ -834,6 +842,17 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                 ServiceSwitch(services, service, { chooseService(it) },
                                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
                             }
+                            if (service == MusicService.YOUTUBE && youtubeConfigCount == 0 && !settingsOpen && section != Section.DOWNLOADS) {
+                                Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                    shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.tertiaryContainer) {
+                                    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
+                                        Text("Конфигурации YouTube не загружены", style = MaterialTheme.typography.titleSmall)
+                                        Text("Обновите их в настройках, чтобы слушать без VPN.", style = MaterialTheme.typography.bodySmall)
+                                        TextButton(onClick = { settingsOpen = true; appearanceOpen = false },
+                                            modifier = Modifier.align(Alignment.End)) { Text("В настройки") }
+                                    }
+                                }
+                            }
                             AnimatedVisibility(vkCards) {
                                 PlaylistCards(MusicService.VK, session?.playlists?.map { Playlist(it.key, it.title, it.count, it.cover) }, null,
                                     vkPlaylist) {
@@ -956,13 +975,23 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                             val music = owner?.module(from)
                                             val listKey = moduleKey(from, list)
                                             val snapshot = music?.snapshot(listKey)
+                                            val listAttempt = (music as? YouTubeMusic)?.visibleAttempt(listKey)
+                                            val loadingLabel = when (list) {
+                                                MusicSource.CHART -> "Загружаем чарт YouTube…"
+                                                MusicSource.SEARCH -> "Ищем музыку на YouTube…"
+                                                else -> "Загружаем список YouTube…"
+                                            }
                                             val open = music != null && (music.signedIn || !music.needsSignIn(list))
                                             LaunchedEffect(music, listKey, music?.signedIn) { music?.selectList(listKey) }
                                             when {
-                                                music == null || !music.ready -> if (list != MusicSource.MIX) SkeletonList()
+                                                music == null || !music.ready -> if (list != MusicSource.MIX) {
+                                                    if (from == MusicService.YOUTUBE) StateMessage(null, loadingLabel, progress = true)
+                                                    else SkeletonList()
+                                                }
                                                 list == MusicSource.MIX -> MixScreen(
                                                     service = from,
                                                     label = when {
+                                                        from == MusicService.YOUTUBE && mixPreparing -> "Загружаем микс YouTube…"
                                                         !open -> "Войдите в ${from.to}, чтобы слушать рекомендации"
                                                         music.signedIn -> "Рекомендации ${from.of} для вас"
                                                         else -> "Радио по чарту ${from.of}"
@@ -998,6 +1027,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 list == MusicSource.SEARCH && query.isBlank() -> StateMessage(AppIcons.Search,
                                                     "Найдите музыку", "Введите название трека или исполнителя")
                                                 else -> Column(Modifier.fillMaxSize()) {
+                                                    if (from == MusicService.YOUTUBE && music.isLoading(listKey) && snapshot?.rows?.isNotEmpty() == true) {
+                                                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                                            Text(listAttempt ?: loadingLabel, style = MaterialTheme.typography.bodySmall)
+                                                        }
+                                                    }
                                                     if (list == MusicSource.COLLECTION) {
                                                         PlaylistCards(from, music.playlists, music.likedCount.takeIf { music.playlists != null },
                                                             modulePlaylists[from].orEmpty()) {
@@ -1039,7 +1075,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                     offlineItem(row, close)
                                                                 }
                                                             }
-                                                            music.isLoading(listKey) || snapshot == null && music.failure(listKey) == null -> SkeletonList()
+                                                            music.isLoading(listKey) || snapshot == null && music.failure(listKey) == null ->
+                                                                if (from == MusicService.YOUTUBE) StateMessage(null, loadingLabel, listAttempt, progress = true)
+                                                                else SkeletonList()
                                                             else -> StateMessage(
                                                                 when {
                                                                     snapshot == null -> AppIcons.CloudOff
@@ -1052,7 +1090,11 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                     else -> "В списке пока нет треков"
                                                                 },
                                                                 if (snapshot != null) null
-                                                                else (music.failure(listKey) as? ServiceRefusal)?.message ?: from.unreachable,
+                                                                else when (val error = music.failure(listKey)) {
+                                                                    is YouTubeConfigurationUnavailable -> YouTubeConfigurationUnavailable.MESSAGE
+                                                                    is ServiceRefusal -> error.message ?: from.unreachable
+                                                                    else -> from.unreachable
+                                                                },
                                                             ) {
                                                                 OutlinedButton(onClick = { select(list, refresh = true) }) { Text("Повторить") }
                                                             }

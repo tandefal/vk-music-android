@@ -430,6 +430,13 @@ class YouTubeMusicTest {
         assertNull(alternateYouTubeAudio(URI("https://evil.example/?fvip=1&mn=sn-one%2Csn-two")))
     }
 
+    @Test fun missingOrInvalidDownloadedConfigurationsAreNotCountedAsDefaults() {
+        assertEquals(0, ByeDpiConfigs.downloadedCount(null))
+        assertEquals(0, ByeDpiConfigs.downloadedCount(""))
+        assertEquals(0, ByeDpiConfigs.downloadedCount("-s1\n-s1\n-p1"))
+        assertEquals(3, ByeDpiConfigs.downloadedCount("-s1\n-d1\n-r1"))
+    }
+
     @Test fun downloadedByeDpiStrategiesAreDataOnly() {
         val safe = ByeDpiConfigs.parseLine("-s1 -d3+s --auto=torst --tlsrec 1+s")
         assertNotNull(safe)

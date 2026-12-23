@@ -1,6 +1,7 @@
 package local.vkprototype.ytmusic
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -89,6 +90,19 @@ internal object ByeDpiConfigs {
         -f-1 -t8 -s1+s
     """.trimIndent())
     private fun prefs(context: Context) = context.getSharedPreferences("youtube-strategies", Context.MODE_PRIVATE)
+
+    internal fun downloadedCount(text: String?): Int = text?.let(::parse)?.size?.takeIf { it >= 3 } ?: 0
+    fun downloadedCount(context: Context): Int = downloadedCount(prefs(context).getString("list", null))
+
+    fun observeDownloads(context: Context, onChange: (Int) -> Unit): () -> Unit {
+        val store = prefs(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "list" || key == null) onChange(downloadedCount(context))
+        }
+        store.registerOnSharedPreferenceChangeListener(listener)
+        onChange(downloadedCount(context))
+        return { store.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     @Volatile private var cached: List<Strategy>? = null
     fun strategies(context: Context): List<Strategy> {
