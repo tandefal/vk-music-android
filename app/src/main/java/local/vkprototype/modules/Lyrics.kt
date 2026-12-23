@@ -11,6 +11,10 @@ internal data class Lyrics(val lines: List<Line>) {
     /** The line sung at [positionMs]: the last one that has started, or -1 before the first and without times. */
     fun lineAt(positionMs: Long): Int = lines.indexOfLast { it.startMs != null && it.startMs <= positionMs }
 
+    /** The line to read after line [index]: the next one with words, as a pause in the singing has none. After the last words it is the line below. */
+    fun nextAfter(index: Int): Int =
+        (index + 1..lines.lastIndex).firstOrNull { lines[it].text.any(Char::isLetterOrDigit) } ?: (index + 1)
+
     /** The form [storedLyrics] reads: LRC with times, the bare lines without. */
     fun toText(): String = lines.joinToString("\n") { line ->
         line.startMs?.let { String.format(Locale.ROOT, "[%02d:%02d.%03d]", it / 60_000, it / 1_000 % 60, it % 1_000) }.orEmpty() + line.text

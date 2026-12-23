@@ -16,6 +16,11 @@ class LyricsTest {
         assertEquals(listOf(-1, 0, 1, 4), listOf(0L, 12_340L, 45_000L, 500_000L).map(lyrics::lineAt))
     }
 
+    @Test fun nextLineIsTheOneWithWords() {
+        val lyrics = lrcLyrics("[00:01]One\n[00:02]\n[00:03]♪\n[00:04]Two\n[00:05]")!!
+        assertEquals(listOf(0, 3, 3, 4), listOf(-1, 0, 2, 3).map(lyrics::nextAfter))
+    }
+
     @Test fun textWithoutTimesIsPlain() {
         assertNull(lrcLyrics("First\nSecond"))
         val lyrics = plainLyrics("\n First \n\nSecond\n")!!

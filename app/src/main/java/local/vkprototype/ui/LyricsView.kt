@@ -77,7 +77,7 @@ private fun PlainLyrics(words: Lyrics) {
     }
 }
 
-/** The line being sung stands in the middle, three on each side of it melt away with the distance. A tap on a line plays from it. */
+/** The line being sung stands in the middle, the next one is as sharp, the others melt away with the distance. A tap on a line plays from it. */
 @Composable
 private fun SyncedLyrics(words: Lyrics, position: () -> Int, onSeek: (Long) -> Unit) {
     val list = rememberLazyListState()
@@ -111,12 +111,13 @@ private fun SyncedLyrics(words: Lyrics, position: () -> Int, onSeek: (Long) -> U
         // The padding is half of the screen, so offsets count from the middle.
         shown()?.let { list.animateScrollBy(it.offset + it.size / 2f, tween(500)) }
     }
+    val next = words.nextAfter(current)
     BoxWithConstraints {
         LazyColumn(Modifier.fillMaxSize().fadedEdges(), list, PaddingValues(horizontal = 16.dp, vertical = maxHeight / 2)) {
             itemsIndexed(words.lines) { index, line ->
                 val away = if (held && index != current) 1 else abs(index - current).coerceAtMost(4)
                 val opacity by animateFloatAsState(if (away == 0) 1f else (0.75f - 0.2f * away).coerceAtLeast(0f), tween(500), label = "opacity")
-                val blur by animateFloatAsState(if (held) 0f else 1.5f * away, tween(500), label = "blur")
+                val blur by animateFloatAsState(if (held || index in current..next) 0f else 1.5f * away, tween(500), label = "blur")
                 Text(
                     // A line without words is a pause in the singing.
                     line.text.ifEmpty { "♪" },
