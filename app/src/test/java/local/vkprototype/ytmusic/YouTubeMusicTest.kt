@@ -1,0 +1,387 @@
+package local.vkprototype.ytmusic
+
+import local.vkprototype.modules.Lyrics
+import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.Playlist
+import local.vkprototype.modules.ServiceLoginRequired
+import local.vkprototype.modules.ServiceRefusal
+import local.vkprototype.modules.service
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URI
+
+private const val ID = "BL-aIpCLWnU"
+private const val COOKIES = "SID=g.a000; SAPISID=abc/DEF; __Secure-3PAPISID=other"
+private const val CLOSED_PAGE = "<title>YouTube Music is not available in your area</title>"
+
+/** The answers are cut from ones that open projects recorded in 2022–2026, with made-up links. */
+class YouTubeMusicTest {
+    private val artist = """"navigationEndpoint":{"browseEndpoint":{"browseId":"UCEdZAdnnKqbaHOlv8nM6OtA",
+        "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}"""
+
+    private val foundSong = """{"musicResponsiveListItemRenderer":{"flexColumns":[
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Black Mamba"}]}}},
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"aespa",$artist},{"text":" • "},{"text":"Black Mamba"},
+            {"text":" • "},{"text":"2:55"}]}}},
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"262M plays"}]}}}],
+        "playlistItemData":{"videoId":"$ID"},"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+            {"url":"https://lh3.googleusercontent.com/MOL4_Ula9=w60-h60-l90-rj","width":60},
+            {"url":"https://lh3.googleusercontent.com/MOL4_Ula9=w120-h120-l90-rj","width":120}]}}}}}"""
+
+    private fun chartSong(id: String = "7p2hYjsNIg8", more: String = "") = """{"musicResponsiveListItemRenderer":{"flexColumns":[
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"MVLAN"}]}}},
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"YOVNGCHIMI",$artist},{"text":" & "},{"text":"JC Reyes",$artist}]}}},
+        {"musicResponsiveListItemFlexColumnRenderer":{"text":{}}}],
+        "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"3:35"}]}}}],
+        "playlistItemData":{"videoId":"$id"}$more,"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+            {"url":"https://i.ytimg.com/vi/7p2hYjsNIg8/sddefault.jpg?sqp=-oaym&rs=AMzJL3l","width":400}]}}}}}"""
+
+    private fun found(rows: String, more: String = "") = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":
+        {"content":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[$rows]$more}}]}}}}]}}}"""
+
+    private fun playlist(rows: String) = """{"contents":{"twoColumnBrowseResultsRenderer":{"secondaryContents":{"sectionListRenderer":
+        {"contents":[{"musicPlaylistShelfRenderer":{"contents":[$rows]}},{"musicShelfRenderer":{"contents":[$foundSong]}}]}}}}}"""
+
+    private fun tile(browse: String, title: String, subtitle: String) = """{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"$title",
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"$browse"}}}]},"subtitle":{"runs":[$subtitle]},"thumbnailRenderer":
+        {"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://yt3.googleusercontent.com/4MPPXGb=s576"}]}}}}}"""
+
+    private fun queued(id: String, title: String, more: String = "") = """{"playlistPanelVideoRenderer":{"videoId":"$id",
+        "title":{"runs":[{"text":"$title"}]},"lengthText":{"runs":[{"text":"3:30"}]},"longBylineText":{"runs":[
+            {"text":"TAEYEON",$artist},{"text":" • "},{"text":"My Voice"},{"text":" • "},{"text":"2017"}]},
+        "thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/3MyOm=w544-h544-l90-rj"}]}$more}}"""
+
+    private fun queue(rows: String, next: String = """{"nextRadioContinuationData":{"continuation":"CAES%3D"}}""") =
+        """{"contents":{"singleColumnMusicWatchNextResultsRenderer":{"x":[{"playlistPanelRenderer":
+        {"contents":[$rows],"continuations":[$next]}}]}}}"""
+
+    private fun format(itag: Int, type: String, link: String = "", more: String = "") = """{"itag":$itag,"mimeType":"$type",
+        "bitrate":130268,"contentLength":"2640283","approxDurationMs":"163096"$more,
+        "url":"https://rr1---sn-x.googlevideo.com/videoplayback?expire=1700000000&itag=$itag$link"}"""
+
+    private fun player(audio: String, video: String = "", id: String = ID, details: String = "") = """{"playabilityStatus":{"status":"OK"},
+        "videoDetails":{"videoId":"$id"$details},"streamingData":{"adaptiveFormats":[$audio],"formats":[$video]}}"""
+
+    @Test fun readsFoundSongs() {
+        val next = ""","continuations":[{"nextContinuationData":{"continuation":"Eq0D%3D%3D"}}]"""
+        val page = parseYouTubeList(JSONObject(found(foundSong, next)), "musicShelf")
+        val row = page.rows.single()
+        assertEquals("yt:$ID", row.key)
+        assertEquals(MusicService.YOUTUBE, row.service)
+        assertEquals("Black Mamba", row.title)
+        assertEquals("aespa", row.artist)
+        assertEquals("2:55", row.duration)
+        assertEquals(175_000L, row.durationMs)
+        assertEquals("https://lh3.googleusercontent.com/MOL4_Ula9=w400-h400-l90-rj", row.cover)
+        assertEquals("Eq0D%3D%3D", page.next)
+    }
+
+    @Test fun readsPlaylistWithoutWithdrawnTracksAndSuggestions() {
+        val grey = chartSong("cJaGsk3e5ME", ""","musicItemRendererDisplayPolicy":"MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"""")
+        val rows = listOf(grey, chartSong(), chartSong(), chartSong("../evil"), chartSong("dQw4w9WgXcQ").replace("i.ytimg.com", "evil.example"))
+        val page = parseYouTubeList(JSONObject(playlist(rows.joinToString(","))), "musicPlaylistShelf")
+        assertEquals(listOf("yt:7p2hYjsNIg8", "yt:dQw4w9WgXcQ"), page.rows.map { it.key })
+        val row = page.rows.first()
+        assertEquals(1, row.index)
+        assertEquals("YOVNGCHIMI, JC Reyes", row.artist)
+        assertEquals(215_000L, row.durationMs)
+        // The address of a video frame is signed together with its size.
+        assertEquals("https://i.ytimg.com/vi/7p2hYjsNIg8/sddefault.jpg?sqp=-oaym&rs=AMzJL3l", row.cover)
+        assertNull(page.rows.last().cover)
+        assertNull(page.next)
+    }
+
+    @Test fun findsNextPageOfPlaylist() {
+        val vote = """{"continuationCommand":{"token":"VOTE","request":"CONTINUATION_REQUEST_TYPE_WATCH"}}"""
+        val more = """{"continuationCommand":{"token":"4qmFsg%3D","request":"CONTINUATION_REQUEST_TYPE_BROWSE"}}"""
+        fun page(last: String) = parseYouTubeList(JSONObject("""{"onResponseReceivedActions":[{"appendContinuationItemsAction":
+            {"continuationItems":[${chartSong()}$last]}}]}"""), "musicPlaylistShelf")
+        assertEquals("4qmFsg%3D", page(""",{"continuationItemRenderer":{"continuationEndpoint":$more}}""").next)
+        assertEquals("4qmFsg%3D",
+            page(""",{"continuationItemRenderer":{"continuationEndpoint":{"commandExecutorCommand":{"commands":[$vote,$more]}}}}""").next)
+        assertEquals(listOf("yt:7p2hYjsNIg8"), page("").rows.map { it.key })
+        assertNull(page("").next)
+        // A page without rows ends the list, whatever token comes with it.
+        val empty = found("", ""","continuations":[{"nextContinuationData":{"continuation":"AA"}}]""")
+        assertNull(parseYouTubeList(JSONObject(empty), "musicShelf").next)
+    }
+
+    @Test fun readsQueueWithoutVideosOfItsSongs() {
+        val pair = """{"playlistPanelVideoWrapperRenderer":{"primaryRenderer":${queued("7nigXQS1Xb0", "INVU")},
+            "counterpart":[{"counterpartRenderer":${queued("AbZH7XWDW_k", "INVU")}}]}}"""
+        val gone = queued("aaaaaaaaaaa", "Gone", ""","unplayableText":{}""")
+        val page = parseYouTubeQueue(JSONObject(queue("$pair,${queued("u1uvv_yKhH8", "Fine")},$gone")))
+        assertEquals(listOf("yt:7nigXQS1Xb0", "yt:u1uvv_yKhH8"), page.rows.map { it.key })
+        assertEquals("TAEYEON", page.rows[1].artist)
+        assertEquals("3:30", page.rows[1].duration)
+        assertEquals("https://lh3.googleusercontent.com/3MyOm=w400-h400-l90-rj", page.rows[1].cover)
+        assertEquals("CAES%3D", page.next)
+    }
+
+    @Test fun readsPlaylistTiles() {
+        val tiles = listOf(
+            """{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"New playlist"}]}}}""",
+            tile("VLPL4fGSI1pDJn61unMfmrUSz68RT8IFFnks", "Top 100", """{"text":"Chart"},{"text":" • "},{"text":"YouTube Music"}"""),
+            tile("VLPLw3RMAeQjSF", "Дорога", """{"text":"Владелец"},{"text":" • "},{"text":"1 062 трека"}"""),
+            tile("MPREb_OpHWHwyNOuY", "Album", "")).joinToString(",")
+        val cover = "https://yt3.googleusercontent.com/4MPPXGb=s576"
+        assertEquals(listOf(
+            Playlist("PL4fGSI1pDJn61unMfmrUSz68RT8IFFnks", "Top 100", null, cover),
+            Playlist("PLw3RMAeQjSF", "Дорога", 1062, cover),
+        ), parseYouTubePlaylists(JSONObject("""{"contents":[{"gridRenderer":{"items":[$tiles]}}]}""")))
+    }
+
+    @Test fun readsLyricsWithAndWithoutTimes() {
+        val timed = JSONObject("""{"timedLyricsModel":{"lyricsData":{"timedLyricsData":[{"lyricLine":"♪","cueRange":{"endTimeMilliseconds":"1200"}},
+            {"lyricLine":"First line","cueRange":{"startTimeMilliseconds":"1200","endTimeMilliseconds":"3400"}},{"lyricLine":"Last line"}]}}}""")
+        assertEquals(Lyrics(listOf(Lyrics.Line("♪", 0), Lyrics.Line("First line", 1_200), Lyrics.Line("Last line", 1_200))), parseYouTubeLyrics(timed))
+        val plain = JSONObject("""{"contents":[{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"First line\r\nSecond line"}]},
+            "footer":{"runs":[{"text":"Source: Musixmatch"}]}}}]}""")
+        assertEquals(Lyrics(listOf(Lyrics.Line("First line"), Lyrics.Line("Second line"))), parseYouTubeLyrics(plain))
+        assertNull(parseYouTubeLyrics(JSONObject("""{"contents":[{"messageRenderer":{}}]}""")))
+    }
+
+    @Test fun picksOriginalAacWithPlainLink() {
+        val dub = format(140, "audio/mp4", "&dub", ""","audioTrack":{"audioIsDefault":false}""")
+        val levelled = format(140, "audio/mp4", "&drc", ""","isDrc":true""")
+        val opus = format(251, "audio/webm")
+        fun itag(audio: String, video: String = "") = pickYouTubeAudio(JSONObject(player(audio, video)), ID).getInt("itag")
+        val all = listOf(dub, levelled, opus, format(137, "video/mp4"), format(140, "audio/mp4", "&best")).joinToString(",")
+        assertTrue(pickYouTubeAudio(JSONObject(player(all)), ID).getString("url").endsWith("&best"))
+        assertEquals(251, itag("$dub,$opus"))
+        assertEquals(251, itag("${format(139, "audio/mp4").replace("130268", "48894")},$opus"))
+        // A link that must be deciphered first, or that another host serves, is as good as none.
+        assertEquals(251, itag("${format(140, "audio/mp4", "&n=AbCd")},$opus"))
+        assertEquals(251, itag("${format(140, "audio/mp4").replace("googlevideo.com", "evil.example")},$opus"))
+        assertEquals(251, itag("""{"itag":140,"mimeType":"audio/mp4","signatureCipher":"s=x&url=y"},$opus"""))
+        assertEquals(18, itag(format(137, "video/mp4"), format(18, "video/mp4")))
+        assertThrows(ServiceRefusal::class.java) { itag(format(137, "video/mp4")) }
+    }
+
+    @Test fun tellsRefusedGuestFromClosedVideo() {
+        fun refusal(answer: String) = assertThrows(IOException::class.java) { pickYouTubeAudio(JSONObject(answer), ID) } is ServiceRefusal
+        fun status(status: String, reason: String, more: String = "") =
+            """{"playabilityStatus":{"status":"$status","reason":"$reason"$more},"videoDetails":{"videoId":"$ID"}}"""
+        assertTrue(refusal(status("LOGIN_REQUIRED", "Sign in to confirm you’re not a bot")))
+        assertTrue(refusal(status("UNPLAYABLE", "Video unavailable", ""","errorScreen":{"playerErrorMessageRenderer":
+            {"subreason":{"simpleText":"This content isn't available, try again later."}}}""")))
+        assertTrue(refusal(player(format(140, "audio/mp4"), id = "aQvGIIdgFDM")))
+        assertFalse(refusal(status("LOGIN_REQUIRED", "Sign in to confirm your age")))
+        assertFalse(refusal(status("LOGIN_REQUIRED", "Please sign in")))
+        assertFalse(refusal(status("LOGIN_REQUIRED", "This video is private")))
+        assertFalse(refusal(status("ERROR", "This video is unavailable")))
+        assertFalse(refusal(player("", details = ""","isLive":true""")))
+    }
+
+    @Test fun takesCookiesOnlyFromYouTubeMusic() {
+        assertEquals(COOKIES, youtubeCookie("https://music.youtube.com/", COOKIES))
+        assertEquals("a=b; __Secure-3PAPISID=x", youtubeCookie("https://music.youtube.com/?cbrd=1", "a=b; __Secure-3PAPISID=x"))
+        assertNull(youtubeCookie("https://accounts.google.com/ServiceLogin?continue=https://music.youtube.com/", COOKIES))
+        assertNull(youtubeCookie("https://music.youtube.com.evil.example/", COOKIES))
+        assertNull(youtubeCookie("http://music.youtube.com/", COOKIES))
+        assertNull(youtubeCookie("https://music.youtube.com/", "SOCS=CAI; SAPISID="))
+        assertNull(youtubeCookie("https://music.youtube.com/", "$COOKIES\r\nX: y"))
+        assertNull(youtubeCookie("https://music.youtube.com/", null))
+        assertEquals("SAPISIDHASH 1700000000_e01d02cf367d3d97a8bb84d4164d4f89ec596c0a", youtubeSignature(COOKIES, 1_700_000_000))
+    }
+
+    /** A connection that hands the request over and answers from memory. */
+    private class FakeConnection(uri: URI, private val reply: (FakeConnection) -> Pair<Int, String>) : HttpURLConnection(uri.toURL()) {
+        private val output = ByteArrayOutputStream()
+        private val answer by lazy { reply(this) }
+        val address = uri.toString()
+        val sent get() = JSONObject(output.toString("UTF-8"))
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override fun usingProxy() = false
+        override fun getOutputStream() = output
+        override fun getResponseCode() = answer.first
+        override fun getInputStream() = answer.second.byteInputStream()
+    }
+
+    private val requests = mutableListOf<FakeConnection>()
+
+    private fun requested(part: String) = requests.filter { part in it.address }
+
+    /** Every new guest gets another name: guest1, guest2… */
+    private fun youtube(cookie: String? = null, reply: (FakeConnection) -> Pair<Int, String>) = YouTubeMusicClient(cookie) { uri ->
+        FakeConnection(uri) { request ->
+            if ("/visitor_id" in request.address) 200 to """{"responseContext":{"visitorData":"guest${requested("/visitor_id").size}"}}"""
+            else reply(request)
+        }.also(requests::add)
+    }
+
+    @Test fun refusedGuestComesBackAsNextApp() {
+        val stream = youtube { request ->
+            when (request.url.host) {
+                "music.youtube.com" -> 200 to player(format(140, "audio/mp4", "&cut"))
+                "youtubei.googleapis.com" -> 200 to player(format(140, "audio/mp4", "&whole"))
+                else -> (if ("&cut" in request.address) 403 else 206) to ""
+            }
+        }.stream(ID)
+        assertTrue(stream.uri.toString().endsWith("&whole"))
+        assertTrue(stream.userAgent.startsWith("com.google.visionos.youtube/"))
+        assertEquals(163_096L, stream.duration)
+        assertEquals("yt:$ID:140", stream.cacheKey)
+        assertEquals(10_485_760L, stream.partBytes)
+        assertFalse(stream.picture)
+        assertEquals(listOf("guest1", "guest2"), requested("/player").map { it.getRequestProperty("X-Goog-Visitor-Id") })
+        assertEquals(listOf("guest1", "guest2"), requested("/player")
+            .map { it.sent.getJSONObject("context").getJSONObject("client").getString("visitorData") })
+        assertEquals(setOf("bytes=1100000-1100000"), requested("/videoplayback").map { it.getRequestProperty("Range") }.toSet())
+    }
+
+    @Test fun takesSoundOfVideoFileWhenNothingElseIsLeft() {
+        val stream = youtube { request ->
+            when {
+                "/videoplayback" in request.address -> 416 to ""
+                "IOS_PRODUCER" in request.sent.toString() -> 200 to player("", format(18, "video/mp4"))
+                else -> 400 to ""
+            }
+        }.stream(ID)
+        assertTrue(stream.picture)
+        assertEquals("yt:$ID:18", stream.cacheKey)
+    }
+
+    @Test fun firstReasonStandsWhenNoAppGetsAudio() {
+        val age = """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}"""
+        val client = youtube { (if ("VISIONOS" in it.sent.toString()) 200 else 403) to age }
+        assertFalse(assertThrows(IOException::class.java) { client.stream(ID) } is ServiceRefusal)
+        assertEquals(3, requested("/player").size)
+        assertThrows(ServiceRefusal::class.java) { youtube { 403 to "" }.stream(ID) }
+        requests.clear()
+        assertThrows(SocketTimeoutException::class.java) { youtube { throw SocketTimeoutException() }.stream(ID) }
+        assertEquals(1, requested("/player").size)
+    }
+
+    @Test fun accountSignsOnlyItsOwnRequests() {
+        val client = youtube(COOKIES) { request ->
+            when {
+                "/player" in request.address -> 200 to player(format(140, "audio/mp4"))
+                "/search" in request.address -> 200 to found(foundSong)
+                else -> 206 to ""
+            }
+        }
+        client.stream(ID)
+        client.search("aespa", null)
+        assertEquals(5, requests.size)
+        for (request in requests) {
+            assertFalse("SAPISID" in request.getRequestProperty("Cookie").orEmpty())
+            assertNull(request.getRequestProperty("Authorization"))
+        }
+        requests.clear()
+        youtube(COOKIES) { 200 to "{}" }.like(ID, add = false)
+        val like = requests.single()
+        assertTrue(like.address.contains("/like/removelike?"))
+        assertEquals(ID, like.sent.getJSONObject("target").getString("videoId"))
+        assertEquals(COOKIES, like.getRequestProperty("Cookie"))
+        assertTrue(like.getRequestProperty("Authorization").startsWith("SAPISIDHASH "))
+    }
+
+    @Test fun asksToSignInOnlyForTheAccount() {
+        val guest = """{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"""
+        val name = guest.replace("\"0\"", "\"1\"").dropLast(1) + ""","actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{"header":
+            {"activeAccountHeaderRenderer":{"accountName":{"runs":[{"text":"Имя"}]}}}}}}}]}"""
+        assertEquals("Имя", youtube(COOKIES) { 200 to name }.account())
+        assertThrows(ServiceLoginRequired::class.java) { youtube(COOKIES) { 200 to guest }.account() }
+        assertThrows(ServiceLoginRequired::class.java) { youtube(COOKIES) { 401 to "" }.playlist("LM", null) }
+        requests.clear()
+        assertThrows(ServiceLoginRequired::class.java) { youtube { 200 to "{}" }.playlists() }
+        assertThrows(ServiceLoginRequired::class.java) { youtube { 200 to "{}" }.playlist("LM", null) }
+        assertEquals(0, requests.size)
+        // A guest request that fails must not sign the account out.
+        assertFalse(assertThrows(IOException::class.java) { youtube(COOKIES) { 401 to "" }.search("aespa", null) } is ServiceLoginRequired)
+    }
+
+    @Test fun tellsClosedCountryFromEmptySearch() {
+        fun search(page: String) = youtube { 200 to if ("/youtubei/" in it.address) "{}" else page }.search("aespa", null)
+        assertEquals("YouTube Music не работает в стране вашего подключения. Выберите в VPN другую",
+            assertThrows(ServiceRefusal::class.java) { search(CLOSED_PAGE) }.message)
+        assertEquals(0, search("<title>YouTube Music</title>").rows.size)
+    }
+
+    @Test fun refusedGuestIsReplacedForTheNextSearch() {
+        val client = youtube { if (requested("/search").size == 1) 403 to "" else 200 to found(foundSong) }
+        assertThrows(ServiceRefusal::class.java) { client.search("aespa", null) }
+        assertEquals(1, client.search("aespa", null).rows.size)
+        assertEquals(listOf("guest1", "guest2"), requested("/search").map { it.getRequestProperty("X-Goog-Visitor-Id") })
+    }
+
+    @Test fun refusedAppLeavesTheGuestOfTheListsAlone() {
+        val client = youtube { if ("/search" in it.address) 200 to found(foundSong) else 403 to "" }
+        client.search("aespa", null)
+        assertThrows(ServiceRefusal::class.java) { client.stream(ID) }
+        client.search("aespa", "Eq0D%3D%3D")
+        assertEquals(listOf("guest1", "guest1"), requested("/search").map { it.getRequestProperty("X-Goog-Visitor-Id") })
+    }
+
+    @Test fun nextPageOfSearchGoesInTheAddress() {
+        val client = youtube { 200 to found(foundSong) }
+        client.search("aespa", "Eq0D%3D%3D")
+        assertTrue(requested("/search").single().address.endsWith("&ctoken=Eq0D%3D%3D&continuation=Eq0D%3D%3D"))
+        assertThrows(IOException::class.java) { client.search("aespa", "x&key=y") }
+    }
+
+    @Test fun guestMixIsRadioOfChartTrack() {
+        val client = youtube { request ->
+            val body = request.sent
+            200 to when {
+                "/next" in request.address -> queue(queued("u1uvv_yKhH8", "Fine"))
+                body.optString("browseId") != "FEmusic_charts" -> playlist(chartSong())
+                body.getJSONObject("formData").getJSONArray("selectedValues").getString(0) == "RU" -> "{}"
+                else -> """{"contents":[${tile("VLPLdaily", "Daily Top Music Videos", "")},${tile("VLPLtop", "Top 100 Music Videos", "")}]}"""
+            }
+        }
+        val page = client.mix(null)
+        assertEquals(listOf("yt:u1uvv_yKhH8"), page.rows.map { it.key })
+        assertEquals("VLPLtop", requested("/browse").last().sent.getString("browseId"))
+        assertEquals("RDAMVM7p2hYjsNIg8", requested("/next").single().sent.getString("playlistId"))
+        client.mix(page.next)
+        assertEquals("CAES%3D", requested("/next").last().sent.getString("continuation"))
+    }
+
+    @Test fun accountMixIsItsSupermix() {
+        val mixes = """{"contents":[${tile("VLRDTMAK5uy_one", "Мой микс 1", "")},${tile("VLRDTMAK5uy_all", "Мой супермикс", "")}]}"""
+        val client = youtube(COOKIES) { 200 to if ("/next" in it.address) queue(queued("u1uvv_yKhH8", "Fine"), next = "") else mixes }
+        val page = client.mix(null)
+        assertEquals("RDTMAK5uy_all", requested("/next").single().sent.getString("playlistId"))
+        assertEquals(COOKIES, requested("/next").single().getRequestProperty("Cookie"))
+        // YouTube ends the mix here, so the radio of the last track takes over.
+        client.mix(page.next)
+        assertEquals("u1uvv_yKhH8", requested("/next").last().sent.getString("videoId"))
+        assertEquals("RDAMVMu1uvv_yKhH8", requested("/next").last().sent.getString("playlistId"))
+    }
+
+    @Test fun readsLibraryPageByPage() {
+        fun grid(name: String, tiles: String, next: String) = """{"$name":{"items":[$tiles],"continuations":[$next]}}"""
+        val client = youtube(COOKIES) { request ->
+            200 to if (request.sent.has("browseId")) grid("gridRenderer", tile("VLLM", "Liked Music", "") + "," + tile("VLPLone", "One", ""),
+                """{"nextContinuationData":{"continuation":"4qmF"}}""").dropLast(1) + ""","responseContext":{"visitorData":"browser"}}"""
+            else grid("gridContinuation", tile("VLPLtwo", "Two", ""), "")
+        }
+        assertEquals(listOf("PLone", "PLtwo"), client.playlists().map { it.id })
+        // All pages of a list go to the visitor who got the first one.
+        assertEquals(listOf(null, "browser"), requested("/browse").map { it.getRequestProperty("X-Goog-Visitor-Id") })
+    }
+
+    @Test fun lyricsFallBackToTheWebsite() {
+        val tabs = JSONObject().put("tabs", JSONArray("""[{"tabRenderer":{"title":"Up next"}},
+            {"tabRenderer":{"title":"Lyrics","endpoint":{"browseEndpoint":{"browseId":"MPLYt_Yqp7NyUFXMt-1"}}}}]"""))
+        val words = """{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"First line"}]}}}"""
+        fun lyrics(player: String) = youtube { request ->
+            when {
+                "/next" in request.address -> 200 to player
+                request.url.host == "www.youtube.com" -> 403 to ""
+                else -> 200 to words
+            }
+        }.lyrics(ID)
+        assertEquals(Lyrics(listOf(Lyrics.Line("First line"))), lyrics(tabs.toString()))
+        assertNull(lyrics(tabs.toString().replace("\"title\":\"Lyrics\"", "\"unselectable\":true")))
+    }
+}

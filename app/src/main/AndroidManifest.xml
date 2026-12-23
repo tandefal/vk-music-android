@@ -43,7 +43,7 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
-        <!-- Covers for the lists of Android Auto; it serves only VK and Yandex covers and those of «Загрузки». -->
+        <!-- Covers for the lists of Android Auto; it serves only the covers of the music services and those of «Загрузки». -->
         <provider
             android:name=".playback.CoverProvider"
             android:authorities="${applicationId}.covers"

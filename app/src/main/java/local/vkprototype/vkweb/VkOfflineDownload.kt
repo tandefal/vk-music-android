@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import local.vkprototype.data.COVER_HOSTS
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayOutputStream
@@ -17,8 +18,8 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 
 /** A track is kept without its cover when the picture cannot be downloaded. */
-internal suspend fun downloadVkCover(row: MusicRow, cover: File, userAgent: String) {
-    val picture = row.cover?.let { offlineUrl(it, setOf("vkuserphoto.ru", "userapi.com")) } ?: return
+internal suspend fun downloadCover(url: String?, cover: File, userAgent: String) {
+    val picture = url?.let { offlineUrl(it, COVER_HOSTS) } ?: return
     try {
         downloadFile(picture, cover, listOf("image/"), 2_000_000, userAgent)
     } catch (_: IOException) {
@@ -174,9 +175,14 @@ internal suspend fun downloadFile(
 /** A playlist of parts, which Media3 plays and saving joins into one file. */
 internal enum class VkManifest { HLS, DASH }
 
-/** An audio link; [hosts] are the only ones allowed to serve it, also after a redirect. */
-internal class VkStream(
+/**
+ * An audio link; [hosts] are the only ones allowed to serve it, also after a redirect. A server that slows longer requests
+ * down is asked for [partBytes] at a time. A file with a [picture] is saved without it. [cacheKey] names the audio in the
+ * stream cache when the key of the track is not enough, as the track has several files.
+ */
+internal data class VkStream(
     val uri: URI, val duration: Long, val userAgent: String, val hosts: Set<String>, val manifest: VkManifest? = null,
+    val partBytes: Long? = null, val picture: Boolean = false, val cacheKey: String? = null,
 )
 
 internal enum class VkLinkKind { DASH, HLS, FILE }

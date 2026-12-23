@@ -6,6 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * The track played last and the queue around it, kept on disk: the car shows it after any break, and Play goes on from the
@@ -43,7 +45,8 @@ internal data class LastTrack(
         try {
             val updated = File(file.path + ".tmp")
             updated.writeText(json.toString())
-            updated.renameTo(file)
+            // renameTo replaces no file on Windows, where the unit tests run too, and hides a failure behind its result.
+            Files.move(updated.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (_: IOException) {
             // The car then shows the track kept before.
         }

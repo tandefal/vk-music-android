@@ -116,10 +116,10 @@ private fun dashParts(uri: Uri, read: (Uri) -> ByteArray): List<StreamPart> {
 }
 
 /**
- * Rewrites the joined parts as MP4, which keeps the length and seeks by its index. MediaMuxer refuses MP3 and FLAC:
- * such parts stay in their own container, which plays as well.
+ * Rewrites the audio of joined parts or of a video as MP4, which keeps the length and seeks by its index. MediaMuxer
+ * refuses MP3 and FLAC: such parts stay in their own container, which plays as well.
  */
-private fun remuxToMp4(file: File) {
+internal fun remuxToMp4(file: File) {
     val mp4 = File("${file.path}.mp4")
     val extractor = MediaExtractor()
     var muxer: MediaMuxer? = null

@@ -9,17 +9,23 @@ import android.os.Process
 import android.os.SystemClock
 import android.support.v4.media.MediaBrowserCompat.MediaItem
 import android.support.v4.media.MediaDescriptionCompat
-import androidx.datastore.preferences.core.Preferences
 import androidx.media.MediaBrowserServiceCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import local.vkprototype.R
 import local.vkprototype.data.mixOptionsKey
+import local.vkprototype.data.service
+import local.vkprototype.data.services
 import local.vkprototype.data.settingsStore
-import local.vkprototype.data.yandexEnabledKey
-import local.vkprototype.data.yandexSelectedKey
+import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.ServiceLoginRequired
+import local.vkprototype.modules.ServiceRefusal
+import local.vkprototype.modules.service
 import local.vkprototype.ui.tracksCount
 import local.vkprototype.vkweb.ListFailure
 import local.vkprototype.vkweb.MusicListKey
@@ -27,23 +33,21 @@ import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.VkApiError
 import local.vkprototype.vkweb.VkCursor
-import local.vkprototype.vkweb.VkListLoginRequired
 import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.listFailure
-import local.vkprototype.ymusic.YandexLoginRequired
-import local.vkprototype.ymusic.isYandex
 import java.io.IOException
 
 internal const val AUTO_ROOT = "root"
-private const val VK = "vk"
-private const val YANDEX = "yandex"
 private const val DOWNLOADS = "downloads"
 private const val LIST_STYLE = 1
 /** The rows of one folder: a longer answer may not fit into the half a megabyte Android passes to the car at once. */
 private const val CAR_ROWS = 200
 
+/** The service in the ids of its lists, such as "vk". */
+private val MusicService.id: String get() = name.lowercase()
+
 /**
- * Android Auto's view of the music: a tab for each service and «Загрузки», their lists and a search over both.
+ * Android Auto's view of the music: a tab for each service and «Загрузки», their lists and a search over all of them.
  * A list id is the service, the list and its query, such as "vk:CHART:" or "yandex:COLLECTION:owner:kind";
  * a track id puts the track key in front of its list. A list stays for a minute, like on the screen,
  * so going back and forth in the car does not ask VK again. The car does not load more as a list scrolls,
@@ -73,25 +77,39 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
     fun loadChildren(parentId: String, result: MediaBrowserServiceCompat.Result<List<MediaItem>>) = send(result) {
         val (from, id) = splitAutoMoreId(parentId)
         when (id) {
-            AUTO_ROOT -> {
-                val services = listOfNotNull(folder(VK, "VK"), folder(YANDEX, "Яндекс").takeIf { preference(yandexEnabledKey) })
-                // The service chosen in the app opens first.
-                (if (preference(yandexSelectedKey)) services.reversed() else services) + folder(DOWNLOADS, "Загрузки")
-            }
-            VK -> listOf(playable("$VK:MIX:", "VK Микс"), folder("$VK:COLLECTION:", "Моя музыка"), folder("$VK:CHART:", "Чарт"))
-            YANDEX -> listOf(playable("$YANDEX:MIX:", "Моя волна"), folder("$YANDEX:COLLECTION:", "Мне нравится")) +
-                service.yandex.awaitPlaylists().map { folder("$YANDEX:COLLECTION:${it.id}", it.title, it.cover) } +
-                folder("$YANDEX:CHART:", "Чарт")
+            // Cars show no more than four tabs, so another service would need a tab shared with others.
+            AUTO_ROOT -> services().map { folder(it.id, it.tab) } + folder(DOWNLOADS, "Загрузки")
             DOWNLOADS -> part(id, from, service.downloads()) { track ->
                 item(autoTrackId(track.key, DOWNLOADS), track.title, track.artist, MediaItem.FLAG_PLAYABLE,
                     cover("download", track.cover?.parentFile?.name))
             }
-            // Android Auto opens a row it cannot play as a folder, so a row that only tells something opens an empty one.
-            else -> if (parseAutoList(id) == null) emptyList() else {
+            else -> services().find { it.id == id }?.let { tab(it) } ?: if (parseAutoList(id) == null) {
+                // Android Auto opens a row it cannot play as a folder, so a row that only tells something opens an empty one.
+                emptyList()
+            } else {
                 val page = list(id, from)
                 part(id, from, page.rows, more = page.nextPage != null) { track(it, id) }
             }
         }
+    }
+
+    /** The services that are on; the one chosen in the app goes first. */
+    private suspend fun services(): List<MusicService> =
+        service.settingsStore.data.first().let { listOf(it.service) + (it.services - it.service) }
+
+    private suspend fun tab(from: MusicService): List<MediaItem> {
+        val module = service.module(from)
+        val mix = playable("${from.id}:MIX:", from.mix)
+        val chart = folder("${from.id}:CHART:", "Чарт")
+        if (module == null) return listOf(mix, folder("${from.id}:COLLECTION:", "Моя музыка"), chart)
+        val playlists = try {
+            module.awaitPlaylists().map { folder("${from.id}:COLLECTION:${it.id}", it.title, it.cover) }
+        } catch (error: IOException) {
+            // The mix and the chart of a service that is open to guests play without the account.
+            if (module.needsSignIn(MusicSource.CHART)) throw error
+            emptyList()
+        }
+        return listOfNotNull(mix, folder("${from.id}:COLLECTION:", "Мне нравится").takeIf { module.signedIn }) + playlists + chart
     }
 
     /** The rows a folder shows of a list from row [from] on, with a folder for the ones after them. */
@@ -103,16 +121,22 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
 
     /** A folder of found tracks for each service; a service that found nothing or failed says so in its row. */
     fun search(query: String, result: MediaBrowserServiceCompat.Result<List<MediaItem>>) = send(result) {
-        searchLists(query).map { id ->
-            val name = if (id.startsWith(YANDEX)) "Яндекс Музыка" else "VK"
-            try {
-                val found = list(id).rows.size
-                if (found == 0) item(id, name, "Ничего не найдено", 0) else item(id, name, tracksCount(found), MediaItem.FLAG_BROWSABLE)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                item(id, name, failure(error).title, 0)
-            }
+        coroutineScope {
+            // All at once: a service that is blocked here answers only with a timeout, and the car would wait for each in turn.
+            services().map { from -> async { found(from, query) } }.awaitAll()
+        }
+    }
+
+    private suspend fun found(from: MusicService, query: String): MediaItem {
+        val id = searchList(from, query)
+        return try {
+            val found = list(id).rows.size
+            if (found == 0) item(id, from.title, "Ничего не найдено", 0)
+            else item(id, from.title, tracksCount(found), MediaItem.FLAG_BROWSABLE)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            item(id, from.title, failure(error).title, 0)
         }
     }
 
@@ -122,10 +146,11 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
     /** A voice request plays the first track found, in the service chosen in the app first; an empty one starts its mix. */
     fun playFromSearch(query: String) = perform {
         if (query.isBlank()) {
-            start(if (preference(yandexSelectedKey) && preference(yandexEnabledKey)) "$YANDEX:MIX:" else "$VK:MIX:")
+            start("${services().first().id}:MIX:")
             return@perform
         }
-        val found = searchLists(query).firstNotNullOfOrNull { id ->
+        val found = services().firstNotNullOfOrNull { from ->
+            val id = searchList(from, query)
             try {
                 list(id).rows.firstOrNull()?.let { autoTrackId(it.key, id) }
             } catch (error: CancellationException) {
@@ -143,15 +168,14 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
             service.downloads().firstOrNull { it.key == key }?.let(service::playOffline)
             return
         }
-        val (name, source, query) = parseAutoList(id) ?: return
-        if (name == YANDEX && !preference(yandexEnabledKey)) return
+        val (from, source, query) = parseAutoList(id) ?: return
+        if (from !in services()) return
         if (source == MusicSource.MIX) {
-            if (name == YANDEX) service.playMix("", yandexWave = true)
-            else {
+            if (from == MusicService.VK) {
                 service.vkSession()
                 // VK Mix plays with the settings last chosen in the app.
-                service.playMix(service.settingsStore.data.first()[mixOptionsKey].orEmpty())
-            }
+                service.playMix(from, service.settingsStore.data.first()[mixOptionsKey].orEmpty())
+            } else service.playMix(from)
             return
         }
         // The queue is the list the car showed, even if it has been on screen for more than a minute.
@@ -176,11 +200,9 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
     }
 
     private suspend fun load(id: String, cursor: VkCursor?): VkListPage {
-        val (name, source, query) = parseAutoList(id) ?: throw IOException("Unknown Android Auto list")
-        if (name == YANDEX) {
-            if (!preference(yandexEnabledKey)) throw IOException("The Yandex module is off")
-            return service.yandex.loadQueuePage(MusicListKey(source, query), cursor)
-        }
+        val (from, source, query) = parseAutoList(id) ?: throw IOException("Unknown Android Auto list")
+        if (from !in services()) throw IOException("The ${from.title} module is off")
+        service.module(from)?.let { return it.loadQueuePage(MusicListKey(source, query), cursor) }
         val vk = service.vkSession()
         val key = MusicListKey.of(source, query)
         if (source != MusicSource.COLLECTION || cursor != null) return vk.loadQueuePage(key, cursor)
@@ -192,12 +214,7 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
         }
     }
 
-    private suspend fun searchLists(query: String): List<String> {
-        val ids = listOfNotNull("$VK:SEARCH:$query", "$YANDEX:SEARCH:$query".takeIf { preference(yandexEnabledKey) })
-        return if (preference(yandexSelectedKey)) ids.reversed() else ids
-    }
-
-    private suspend fun preference(key: Preferences.Key<Boolean>) = service.settingsStore.data.first()[key] == true
+    private fun searchList(from: MusicService, query: String) = "${from.id}:SEARCH:$query"
 
     private fun perform(block: suspend () -> Unit) {
         scope.launch {
@@ -227,8 +244,8 @@ internal class AutoLibrary(private val service: PlaybackProbeService, private va
     }
 
     private fun failure(error: Exception): ListFailure = when (error) {
-        is VkListLoginRequired -> ListFailure("Войдите в VK", "Откройте MusicHub на телефоне")
-        is YandexLoginRequired -> ListFailure("Войдите в Яндекс Музыку", "Откройте MusicHub на телефоне")
+        is ServiceLoginRequired -> ListFailure(error.message.orEmpty(), "Откройте MusicHub на телефоне")
+        is ServiceRefusal -> ListFailure(error.message.orEmpty(), "")
         is VkApiError -> listFailure(error)
         else -> ListFailure("Не удалось загрузить", "Проверьте подключение к интернету")
     }
@@ -264,11 +281,12 @@ internal fun splitAutoMoreId(id: String): Pair<Int, String> =
     if (id.startsWith('+')) (id.drop(1).substringBefore('|').toIntOrNull() ?: 0) to id.substringAfter('|') else 0 to id
 
 /** The service, list and query of a list id, or null for an id the app did not make. */
-internal fun parseAutoList(id: String): Triple<String, MusicSource, String>? {
+internal fun parseAutoList(id: String): Triple<MusicService, MusicSource, String>? {
     val parts = id.split(':', limit = 3)
-    if (parts.size != 3 || parts[0] != VK && parts[0] != YANDEX) return null
+    if (parts.size != 3) return null
+    val service = MusicService.entries.find { it.id == parts[0] } ?: return null
     val source = MusicSource.entries.find { it.name == parts[1] } ?: return null
-    return Triple(parts[0], source, parts[2])
+    return Triple(service, source, parts[2])
 }
 
 internal const val CAR_LIKE = "local.vkprototype.playback.LIKE"
@@ -280,11 +298,12 @@ internal data class CarAction(val action: String, val name: String, val icon: In
 
 /**
  * The phone player's buttons for the car: a like or My Music and saving the track; a second tap undoes each.
- * [marked] is a Yandex like or a VK track in My Music.
+ * [marked] is a like or a VK track in My Music; null, without an account to mark it in, leaves the first button out.
  */
-internal fun carActions(row: MusicRow, marked: Boolean, saved: Boolean) = listOf(
+internal fun carActions(row: MusicRow, marked: Boolean?, saved: Boolean) = listOfNotNull(
     when {
-        row.isYandex -> if (marked) CarAction(CAR_LIKE, "Убрать из «Мне нравится»", R.drawable.ic_action_favorite)
+        marked == null -> null
+        row.service != MusicService.VK -> if (marked) CarAction(CAR_LIKE, "Убрать из «Мне нравится»", R.drawable.ic_action_favorite)
             else CarAction(CAR_LIKE, "Мне нравится", R.drawable.ic_action_favorite_border)
         marked -> CarAction(CAR_LIKE, "Убрать из моей музыки", R.drawable.ic_action_check)
         else -> CarAction(CAR_LIKE, "В мою музыку", R.drawable.ic_action_add)

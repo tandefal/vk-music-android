@@ -2,6 +2,7 @@ package local.vkprototype.ui
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import local.vkprototype.modules.MusicService
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
 import java.io.File
@@ -88,7 +90,7 @@ internal fun MiniPlayer(
     sounding: () -> Boolean,
     pulse: () -> Float,
     modifier: Modifier = Modifier,
-    fromYandex: Boolean? = null,
+    service: MusicService? = null,
     container: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ) {
     val openDistance = with(LocalDensity.current) { 32.dp.toPx() }
@@ -109,7 +111,7 @@ internal fun MiniPlayer(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     Artwork(player.cover, localCover, Modifier.size(44.dp), 8.dp)
-                    if (fromYandex != null) ServiceBadge(fromYandex, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
+                    if (service != null) ServiceBadge(service, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
                 }
                 AnimatedContent(
                     player.title to player.artist,
@@ -346,8 +348,9 @@ internal fun FullPlayer(
     progress: () -> Float?,
     sounding: () -> Boolean,
     pulse: () -> Float,
-    fromYandex: Boolean? = null,
+    service: MusicService? = null,
     from: String? = null,
+    lyrics: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
@@ -380,9 +383,9 @@ internal fun FullPlayer(
                 // Under the heading: the service and the list the track plays from, a playlist, the mix, a search or «Загрузки».
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Сейчас играет", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                    if (from != null || fromYandex != null) {
+                    if (from != null || service != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (fromYandex != null) ServiceBadge(fromYandex, Modifier.padding(end = 6.dp))
+                            if (service != null) ServiceBadge(service, Modifier.padding(end = 6.dp))
                             if (from != null) Text(from, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -395,17 +398,21 @@ internal fun FullPlayer(
             }
             val coverScale by animateFloatAsState(if (player.playing) 1f else 0.88f,
                 spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow), label = "cover")
-            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
-                ArtworkImage(
-                    bitmap,
-                    Modifier.widthIn(max = 420.dp).aspectRatio(1f)
-                        .graphicsLayer {
-                            scaleX = coverScale
-                            scaleY = coverScale
-                        }
-                        .shadow(28.dp, MaterialTheme.shapes.large, ambientColor = tint, spotColor = tint),
-                    corner = 24.dp,
-                )
+            // The words take the place of the cover.
+            Crossfade(lyrics != null, Modifier.weight(1f).fillMaxWidth(), label = "lyrics") { words ->
+                if (words) lyrics?.invoke()
+                else Box(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+                    ArtworkImage(
+                        bitmap,
+                        Modifier.widthIn(max = 420.dp).aspectRatio(1f)
+                            .graphicsLayer {
+                                scaleX = coverScale
+                                scaleY = coverScale
+                            }
+                            .shadow(28.dp, MaterialTheme.shapes.large, ambientColor = tint, spotColor = tint),
+                        corner = 24.dp,
+                    )
+                }
             }
             AnimatedContent(
                 player.title to player.artist,
@@ -451,9 +458,8 @@ internal fun FullPlayer(
             }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 4.dp, bottom = 16.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                actions.forEach { ActionButton(it) }
+                actions.forEach { ActionButton(it, Modifier.weight(1f)) }
             }
         }
     }
@@ -515,7 +521,7 @@ private fun ModeButton(icon: ImageVector, label: String, active: Boolean?, onCli
 }
 
 @Composable
-private fun ActionButton(action: PlayerAction) {
+private fun ActionButton(action: PlayerAction, modifier: Modifier) {
     val content = LocalContentColor.current
     val color by animateColorAsState(when {
         action.active -> MaterialTheme.colorScheme.primary
@@ -523,16 +529,18 @@ private fun ActionButton(action: PlayerAction) {
         else -> content.copy(alpha = 0.38f)
     }, label = "action")
     Column(
-        Modifier.widthIn(min = 76.dp).clip(MaterialTheme.shapes.medium)
+        modifier.clip(MaterialTheme.shapes.medium)
             .clickable(enabled = action.enabled && !action.busy, role = Role.Button, onClick = action.onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 2.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
             if (action.busy) CircularProgressIndicator(Modifier.size(22.dp), color = color, strokeWidth = 2.dp)
             else Icon(action.icon, null, tint = color)
         }
-        Text(action.label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1)
+        // Four buttons share the width, so on a narrow phone or with large letters a name takes a second line.
+        Text(action.label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, color = color, maxLines = 2,
+            textAlign = TextAlign.Center)
     }
 }
 

@@ -114,7 +114,7 @@ internal fun Glass(
     )
 }
 
-/** Tabs on a glass pane; a lighter bubble of glass slides under the chosen one. */
+/** Tabs on a glass pane; a lighter bubble of glass slides under the chosen one. From three tabs on the icons stand above the names. */
 @Composable
 internal fun GlassTabs(
     options: List<String>,
@@ -138,20 +138,28 @@ internal fun GlassTabs(
         )
         Row(Modifier.fillMaxSize().selectableGroup()) {
             options.forEachIndexed { index, title ->
-                Row(
-                    Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
-                        .selectable(index == selected, role = Role.Tab) { onSelect(index) }
-                        .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (icon != null) {
-                        icon(index)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(title, maxLines = 1, style = MaterialTheme.typography.labelLarge,
+                val stacked = icon != null && options.size > 2
+                val tab = Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+                    .selectable(index == selected, role = Role.Tab) { onSelect(index) }
+                    .padding(horizontal = if (stacked) 2.dp else 8.dp)
+                val name = @Composable {
+                    Text(title, maxLines = 1, style = MaterialTheme.typography.run { if (stacked) labelSmall else labelLarge },
                         fontWeight = if (index == selected) FontWeight.SemiBold else null,
                         color = if (index == selected) colors.onSurface else colors.onSurfaceVariant)
+                }
+                if (stacked) {
+                    Column(tab, Arrangement.Center, Alignment.CenterHorizontally) {
+                        icon?.invoke(index)
+                        name()
+                    }
+                } else {
+                    Row(tab, Arrangement.Center, Alignment.CenterVertically) {
+                        if (icon != null) {
+                            icon(index)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        name()
+                    }
                 }
             }
         }

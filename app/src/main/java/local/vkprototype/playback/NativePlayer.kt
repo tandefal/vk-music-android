@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
@@ -17,12 +16,15 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpUtil
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -45,7 +47,8 @@ import kotlin.math.roundToInt
 internal class NativePlayer(
     private val context: Context,
     private val move: (delta: Int, wrap: Boolean, shuffle: Boolean) -> Boolean,
-    private val onFailure: () -> Unit,
+    /** Gets the download that would not play, or null for a stream. */
+    private val onFailure: (OfflineTrack?) -> Unit,
     /** A stream cut off by the network keeps its place while this returns true and the service fetches a fresh link. */
     private val onStreamLost: () -> Boolean,
     private val equalizerSettings: () -> EqualizerSettings,
@@ -117,7 +120,8 @@ internal class NativePlayer(
         val player = engine ?: return
         val key = streaming?.first ?: return
         streaming = key to source
-        player.setMediaItem(streamItem(key, source), player.currentPosition)
+        // With a source of its own: the link may be made for another app of YouTube, which the requests then have to name.
+        player.setMediaSource(streamSources(context, source).createMediaSource(streamItem(key, source)), player.currentPosition)
         player.prepare()
     }
 
@@ -140,8 +144,8 @@ internal class NativePlayer(
             val meter = StreamBass()
             bass = meter
             builder.setRenderersFactory(meter.renderers(context))
-            val item = if (stream == null) MediaItem.fromUri(Uri.fromFile(requireNotNull(file).audio)) else {
-                builder.setMediaSourceFactory(DefaultMediaSourceFactory(audioSource(context, stream)))
+            val item = if (stream == null) MediaItem.fromUri(requireNotNull(file).uri) else {
+                builder.setMediaSourceFactory(streamSources(context, stream))
                 // Playback still starts after a few seconds of audio while the rest keeps coming.
                 if (whole) builder.setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
                     WHOLE_TRACK_MS, WHOLE_TRACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
@@ -150,10 +154,10 @@ internal class NativePlayer(
                 streamItem(key, stream)
             }
             val player = builder.build()
-            // Saving joins the parts of the lowest bitrate, so the player takes the same and they come from the cache.
-            if (stream?.manifest != null) {
-                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setForceLowestBitrate(true).build()
-            }
+            // Only the sound plays, also of a file with a picture. Saving joins the parts of the lowest bitrate, so the player
+            // takes the same and they come from the cache.
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).setForceLowestBitrate(stream?.manifest != null).build()
             engine = player
             player.setAudioAttributes(attributes, false)
             player.volume = if (ducked) DUCK_VOLUME else 1f
@@ -339,10 +343,11 @@ internal class NativePlayer(
     }
 
     fun fail() {
+        val failed = track
         stop()
         // Set first: a queue that skips the track starts the next one, which clears it.
         error = "Не удалось воспроизвести трек"
-        onFailure()
+        onFailure(failed)
     }
 
     private fun refresh() {
@@ -368,8 +373,8 @@ private const val DUCK_VOLUME = 0.2f
 /** Longer than a navigator's prompt: lowered music comes back by then even if nobody returns the focus. */
 private const val DUCK_LIMIT_MS = 8_000L
 
-/** The cache key follows the track, not its link: VK and Yandex sign every link anew. */
-internal fun streamKey(key: String, stream: VkStream) = "$key:${stream.duration}"
+/** The cache key follows the recording, not its link: the services sign every link anew. */
+internal fun streamKey(key: String, stream: VkStream) = "${stream.cacheKey ?: key}:${stream.duration}"
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun streamItem(key: String, stream: VkStream): MediaItem =
@@ -379,6 +384,23 @@ private fun streamItem(key: String, stream: VkStream): MediaItem =
             VkManifest.DASH -> MimeTypes.APPLICATION_MPD
             null -> null
         }).build()
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun streamSources(context: Context, stream: VkStream) = DefaultMediaSourceFactory(audioSource(context, stream)).apply {
+    // The parts of a playlist are repeated each from its own start.
+    if (stream.manifest == null) setLoadErrorHandlingPolicy(SeekErrors)
+}
+
+/**
+ * Media3 1.8 repeats a failed first request after a seek from where the loading had stopped before it, so the track goes on
+ * from the wrong place or in silence. Without the repeat the service starts the stream anew, as after any lost connection.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private object SeekErrors : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(error: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (error.loadEventInfo.bytesLoaded == 0L && error.loadEventInfo.dataSpec.position > 0) C.TIME_UNSET
+        else super.getRetryDelayMsFor(error)
+}
 
 /** Streamed audio stays on disk for a while, so saving or replaying a track does not download it again. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -396,7 +418,10 @@ internal object StreamCache {
 internal fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()) =
     CacheDataSource.Factory().setCache(StreamCache.get(context))
         .setUpstreamDataSourceFactory(http.setUserAgent(stream.userAgent).let { factory ->
-            DataSource.Factory { AllowedHostSource(factory.createDataSource(), stream.hosts) }
+            DataSource.Factory {
+                val source = AllowedHostSource(factory.createDataSource(), stream.hosts)
+                if (stream.partBytes == null) source else PartedSource(source, stream.partBytes)
+            }
         })
         // A broken cache file fails one read; the next attempt goes to the network.
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
@@ -412,6 +437,47 @@ private class AllowedHostSource(private val upstream: DataSource, private val ho
         }
         return length
     }
+
+    // Kotlin does not delegate the default methods of a Java interface.
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+}
+
+/** Asks for a file in parts of [partBytes], while the cache and the player above read it as one. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class PartedSource(private val upstream: DataSource, private val partBytes: Long) : DataSource by upstream {
+    private lateinit var spec: DataSpec
+    private var length = 0L
+    private var done = 0L
+
+    override fun open(dataSpec: DataSpec): Long {
+        spec = dataSpec
+        length = dataSpec.length
+        done = 0
+        openPart()
+        if (length == C.LENGTH_UNSET.toLong()) {
+            val size = HttpUtil.getDocumentSize(upstream.responseHeaders["Content-Range"]?.firstOrNull())
+            if (size == C.LENGTH_UNSET.toLong()) throw IOException("The server does not give files in parts")
+            length = size - dataSpec.position
+        }
+        return length
+    }
+
+    private fun openPart() {
+        upstream.open(spec.subrange(done, if (length == C.LENGTH_UNSET.toLong()) partBytes else minOf(partBytes, length - done)))
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, size: Int): Int {
+        var count = upstream.read(buffer, offset, size)
+        if (count == C.RESULT_END_OF_INPUT && done < length) {
+            upstream.close()
+            openPart()
+            count = upstream.read(buffer, offset, size)
+        }
+        if (count > 0) done += count
+        return count
+    }
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
 }
 
 /**
@@ -423,7 +489,7 @@ internal suspend fun copyStream(context: Context, key: String, stream: VkStream,
     withContext(Dispatchers.IO) {
         if (stream.manifest != null) return@withContext joinParts(context, stream, target, limit)
         val http = DefaultHttpDataSource.Factory().setContentTypePredicate { type ->
-            type.startsWith("audio/") || type.startsWith("application/octet-stream")
+            type.startsWith("audio/") || type.startsWith("application/octet-stream") || stream.picture && type.startsWith("video/")
         }
         val source = audioSource(context, stream, http).createDataSource()
         try {
@@ -442,6 +508,7 @@ internal suspend fun copyStream(context: Context, key: String, stream: VkStream,
                 }
             }
             if (copied == 0L || length != C.LENGTH_UNSET.toLong() && copied != length) throw IOException("Audio file is incomplete")
+            if (stream.picture) remuxToMp4(target)
             copied
         } finally {
             source.close()

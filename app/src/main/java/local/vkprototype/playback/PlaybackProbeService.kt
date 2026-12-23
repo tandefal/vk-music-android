@@ -42,11 +42,19 @@ import local.vkprototype.R
 import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineLibrary
 import local.vkprototype.data.OfflineTrack
+import local.vkprototype.data.SaveFolderUnavailable
 import local.vkprototype.data.autoDownloadKey
 import local.vkprototype.data.equalizerKey
 import local.vkprototype.data.loadTrackArtwork
+import local.vkprototype.data.saveFolderKey
+import local.vkprototype.data.services
 import local.vkprototype.data.settingsStore
-import local.vkprototype.data.yandexEnabledKey
+import local.vkprototype.modules.Lyrics
+import local.vkprototype.modules.MusicModule
+import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.ServiceRefusal
+import local.vkprototype.modules.service
+import local.vkprototype.modules.serviceOf
 import local.vkprototype.ui.MainActivity
 import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
@@ -55,19 +63,15 @@ import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkCursor
 import local.vkprototype.vkweb.VkApiError
-import local.vkprototype.vkweb.VkListLoginRequired
 import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.VkPlayerCommand
 import local.vkprototype.vkweb.VkPlayerControls
 import local.vkprototype.vkweb.VkWebSession
 import local.vkprototype.vkweb.VkStream
-import local.vkprototype.vkweb.downloadVkCover
+import local.vkprototype.vkweb.downloadCover
 import local.vkprototype.vkweb.sameRecording
-import local.vkprototype.ymusic.YandexLoginRequired
 import local.vkprototype.ymusic.YandexMusic
-import local.vkprototype.ymusic.YandexPlusRequired
-import local.vkprototype.ymusic.isYandex
-import local.vkprototype.ymusic.isYandexKey
+import local.vkprototype.ytmusic.YouTubeMusic
 import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -84,7 +88,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val auto = AutoLibrary(this, work)
     private val library by lazy { OfflineLibrary(this) }
-    val player by lazy { NativePlayer(this, ::move, { if (!skipFailed(null)) online = null }, ::streamLost) { equalizer } }
+    val player by lazy { NativePlayer(this, ::move, ::playerFailed, ::streamLost) { equalizer } }
     var equalizer by mutableStateOf(EqualizerSettings())
         private set
     private var equalizerLoaded = false
@@ -132,19 +136,29 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     private var artwork: Bitmap? = null
     private var artworkJob: Job? = null
     private var autoDownload = false
+    private var saveFolder: String? = null
     private lateinit var libraryStartup: Job
     private var retrySaveAt = 0L
-    private var yandexEnabled = false
+    /** VK and the services whose modules are on. */
+    private var services = listOf(MusicService.VK)
     private var last: LastTrack? = null
     private val lastFile by lazy { File(filesDir, "last-track.json") }
     /** The track, whether it plays and its half-minute when [last] was saved, so a killed app loses half a minute at most. */
     private var savedPlace: Triple<String?, Boolean, Long>? = null
     /** Outlives [work], so the place saved while the service closes still reaches the disk; one write at a time, in order. */
     private val saves = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
-    val yandex by lazy { YandexMusic(applicationContext, work) }
+    private val yandex by lazy { YandexMusic(applicationContext, work) }
+    private val youtube by lazy { YouTubeMusic(applicationContext, work) }
+
+    /** The module behind the tracks and lists of [service]; VK has none, its lists come from [session]. */
+    fun module(service: MusicService): MusicModule<*>? = when (service) {
+        MusicService.VK -> null
+        MusicService.YANDEX -> yandex
+        MusicService.YOUTUBE -> youtube
+    }
 
     private data class Card(val title: String, val artist: String, val duration: Long?,
-                            val controls: VkPlayerControls, val artwork: Bitmap?, val yandex: Boolean)
+                            val controls: VkPlayerControls, val artwork: Bitmap?, val service: MusicService?)
 
     private val refreshControls = object : Runnable {
         override fun run() {
@@ -198,11 +212,11 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         libraryStartup = work.launch {
             favorites = library.readAtStartup()
             last = withContext(Dispatchers.IO) { LastTrack.read(lastFile) }
-            // Read here too: Play may come before the settings below, and a Yandex track plays only while its module is on.
-            yandexEnabled = try {
-                settingsStore.data.first()[yandexEnabledKey] == true
+            // Read here too: Play may come before the settings below, and a track of a module plays only while it is on.
+            services = try {
+                settingsStore.data.first().services
             } catch (_: IOException) {
-                false
+                listOf(MusicService.VK)
             }
             showIdle()
         }
@@ -210,12 +224,13 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
             try {
                 settingsStore.data.collect { preferences ->
                     autoDownload = preferences[autoDownloadKey] == true
-                    val enabled = preferences[yandexEnabledKey] == true
-                    // Switching the Yandex module off takes its tracks out of the player at once.
-                    if (!enabled && (online?.row?.isYandex == true || player.track?.key?.let(::isYandexKey) == true)) stopProbe()
-                    // Android Auto shows the Yandex tab and a last track from there only while the module is on.
-                    if (enabled != yandexEnabled) {
-                        yandexEnabled = enabled
+                    saveFolder = preferences[saveFolderKey]
+                    val enabled = preferences.services
+                    // Switching a module off takes its tracks out of the player at once.
+                    if ((online?.row?.key ?: player.track?.key)?.let { serviceOf(it) in enabled } == false) stopProbe()
+                    // Android Auto shows the tab of a module and a last track from there only while the module is on.
+                    if (enabled != services) {
+                        services = enabled
                         notifyChildrenChanged(AUTO_ROOT)
                         showIdle()
                     }
@@ -256,7 +271,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     }
 
     fun saveTrack(row: MusicRow, quiet: Boolean = false) {
-        if (!row.isYandex && session == null) return
+        if (row.service == MusicService.VK && session == null) return
         if (saving != null || favorites.any { it.matches(row) }) return
         saving = row.key
         if (!quiet) offlineNotice = null
@@ -264,20 +279,47 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
             try {
                 libraryStartup.join()
                 if (favorites.any { it.matches(row) }) return@launch
-                val saved = library.save(row) { audio, cover ->
+                val saved = library.save(row, saveFolder) { audio, cover ->
                     download(row, audio, cover)
                 }
-                favorites = listOf(saved) + favorites
+                // A file deleted in the user's folder leaves its name, and with it its link, to the next one.
+                favorites = listOf(saved) + favorites.filter { saved.external == null || it.external != saved.external }
+                // The words come along; a track whose words did not load is saved all the same.
+                work.launch {
+                    try {
+                        lyrics(row)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                    }
+                }
                 if (!quiet) offlineNotice = "\u0422\u0440\u0435\u043a \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u0432 \u00ab\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0438\u00bb"
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (quiet && online?.row?.key == row.key) retrySaveAt = SystemClock.elapsedRealtime() + 15_000
-                if (!quiet) offlineNotice = failure(error, "Не удалось сохранить трек. Попробуйте ещё раз")
+                val folderLost = error is SaveFolderUnavailable
+                // The folder will not come back by itself, so the next try is the next track's.
+                if (quiet && online?.row?.key == row.key) retrySaveAt = if (folderLost) Long.MAX_VALUE else SystemClock.elapsedRealtime() + 15_000
+                if (!quiet || folderLost) offlineNotice = failure(error, "Не удалось сохранить трек. Попробуйте ещё раз", row.service)
             } finally {
                 saving = null
             }
         }
+    }
+
+    /** The words of a track, or null when its service has none; a download keeps its own, to be read without a network. */
+    suspend fun lyrics(row: MusicRow): Lyrics? {
+        libraryStartup.join()
+        val saved = favorites.firstOrNull { it.matches(row) }
+        saved?.let { library.lyrics(it) }?.let { return it }
+        val module = module(row.service)
+        val words = if (module != null) module.lyrics(row) else (session ?: throw IOException("VK session is closed")).lyrics(row)
+        if (saved != null && words != null) try {
+            library.setLyrics(saved, words)
+        } catch (_: IOException) {
+            // They are read again next time.
+        }
+        return words
     }
 
     fun playOffline(track: OfflineTrack, startAt: Long = 0) {
@@ -285,16 +327,18 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         startOffline(track, startAt)
     }
 
-    /** «Загрузки» as the app shows them: with the Yandex module off its tracks stay on the phone but out of sight. */
-    private val shownDownloads: List<OfflineTrack> get() = if (yandexEnabled) favorites else favorites.filterNot { isYandexKey(it.key) }
+    /** «Загрузки» as the app shows them: with a module off its tracks stay on the phone but out of sight. */
+    private val shownDownloads: List<OfflineTrack> get() = favorites.filter { serviceOf(it.key) in services }
 
     suspend fun downloads(): List<OfflineTrack> {
         libraryStartup.join()
         return shownDownloads
     }
 
-    private fun startOffline(track: OfflineTrack, startAt: Long = 0) {
+    private fun startOffline(track: OfflineTrack, startAt: Long = 0, skip: Int = 0) {
         clearPlayback()
+        skipDirection = skip
+        if (skip == 0) skipped = 0
         offlineNotice = null
         startMediaControls()
         player.play(track, startAt = startAt)
@@ -304,11 +348,11 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     /** [page] is the list Android Auto showed: the car's lists are not kept in the screen's cache. */
     fun playOnline(source: MusicSource, query: String, row: MusicRow, page: VkListPage? = null, startAt: Long = 0,
                    onResult: (Boolean) -> Unit = {}) {
-        val snapshot = if (row.isYandex) yandex.snapshot(MusicListKey(source, query))
-        else (session ?: return onResult(false)).listSnapshot(source, query)
+        if (row.service == MusicService.VK && session == null) return onResult(false)
+        val snapshot = listSnapshot(row.service, source, query)
         collectionSnapshot = snapshot.takeIf { source == MusicSource.COLLECTION }
         val playing = online
-        if (playing == null || playing.source != source || playing.query != query || playing.row.isYandex != row.isYandex) {
+        if (playing == null || playing.source != source || playing.query != query || playing.row.service != row.service) {
             onlineQueue = emptyList()
             played.clear()
         }
@@ -325,32 +369,28 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         onlineQueue = kept
     }
 
-    /**
-     * Starts VK Mix with [options] from its settings, where an empty string plays the mix VK picks by itself,
-     * or Yandex My Wave with [yandexWave].
-     */
-    fun playMix(options: String, yandexWave: Boolean = false) {
-        if (mixStarting || !yandexWave && session == null) return
-        val query = if (yandexWave) "" else options
+    /** Starts the mix of [service]; [options] are those of VK Mix, where an empty string plays the mix VK picks by itself. */
+    fun playMix(service: MusicService, options: String = "") {
+        if (mixStarting || service == MusicService.VK && session == null) return
         queuePageJob?.cancel()
         offlineNotice = null
         mixStarting = true
         playWhenReady = true
         queuePageJob = work.launch {
             try {
-                val page = queuePage(MusicSource.MIX, query, yandexWave, null)
+                val page = queuePage(service, MusicSource.MIX, options, null)
                 ensureActive()
                 val first = page.rows.firstOrNull() ?: throw IOException("The mix is empty")
                 collectionSnapshot = null
                 onlineQueue = appendQueuePage(MusicSource.MIX, emptyList(), page.rows)
                 queueCursor = page.nextPage
                 queuePageJob = null
-                playOnlineTrack(OnlineTrack(MusicSource.MIX, query, first), start = playWhenReady, skip = 1)
+                playOnlineTrack(OnlineTrack(MusicSource.MIX, options, first), start = playWhenReady, skip = 1)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                offlineNotice = (if (yandexWave) failure(error, "Не удалось запустить Мою волну")
-                else "Не удалось запустить микс" + ((error as? VkApiError)?.let { " (код VK ${it.code})" } ?: "")).also(::reportError)
+                offlineNotice = failure(error, "Не удалось запустить «${service.mix}»" +
+                    ((error as? VkApiError)?.let { " (код VK ${it.code})" } ?: ""), service).also(::reportError)
             } finally {
                 mixStarting = false
             }
@@ -359,7 +399,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
 
     private fun playOnlineTrack(track: OnlineTrack, onResult: (Boolean) -> Unit = {}, start: Boolean = true, skip: Int = 0,
                                 startAt: Long = 0) {
-        if (!track.row.isYandex && session == null) return onResult(false)
+        if (track.row.service == MusicService.VK && session == null) return onResult(false)
         skipDirection = skip
         if (skip == 0) skipped = 0
         queuePageJob?.cancel()
@@ -381,7 +421,10 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         playbackJob = work.launch {
             try {
                 libraryStartup.join()
-                val saved = favorites.firstOrNull { it.matches(track.row) && it.audio.isFile && it.audio.length() > 0 }
+                val saved = favorites.firstOrNull { it.matches(track.row) }?.takeIf {
+                    // Deleted in the user's folder, it is streamed again and can be saved again.
+                    library.has(it).also { found -> if (!found) favorites = favorites - it }
+                }
                 if (saved != null) {
                     player.play(saved, coverUrl = track.row.cover, start = playWhenReady, startAt = startAt)
                 } else {
@@ -396,7 +439,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 ensureActive()
                 if (skipFailed(error)) return@launch
                 online = null
-                offlineNotice = failure(error, "Не удалось загрузить трек для воспроизведения").also(::reportError)
+                offlineNotice = failure(error, "Не удалось загрузить трек для воспроизведения", track.row.service).also(::reportError)
                 onResult(false)
             }
         }
@@ -424,7 +467,9 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     private fun carButtons(): List<CarAction> {
         val playing = online ?: return emptyList()
         val row = listedRow(playing)
-        val marked = if (row.isYandex) row.key in yandex.liked else inMyMusic(playing, row)
+        val module = module(row.service)
+        // Without an account of the service there is nobody to like the track for, so the car gets no such button.
+        val marked = if (module == null) inMyMusic(playing, row) else (row.key in module.liked).takeIf { module.signedIn }
         return carActions(row, marked, favorites.any { it.matches(row) })
     }
 
@@ -433,7 +478,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val playing = online ?: return
         val row = listedRow(playing)
         when {
-            row.isYandex -> yandex.toggleLike(row) {}
+            row.service != MusicService.VK -> module(row.service)?.toggleLike(row) {}
             inMyMusic(playing, row) -> changeCollection(MusicSource.COLLECTION, "", session?.collectionRow(row) ?: row) {}
             else -> changeCollection(playing.source, playing.query, row, add = true) {}
         }
@@ -478,9 +523,9 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         saves.launch { place.write(lastFile) }
     }
 
-    /** The last track while it can still play: not a deleted download and not Yandex Music with its module off. */
+    /** The last track while it can still play: not a deleted download and not one of a module that is off. */
     private val resumable: LastTrack? get() = last?.takeIf { place ->
-        if (place.source == null) shownDownloads.any { it.key == place.row.key } else yandexEnabled || !place.row.isYandex
+        if (place.source == null) shownDownloads.any { it.key == place.row.key } else place.row.service in services
     }
 
     /** Play with nothing loaded, as after a long break: the last track goes on from its place with its queue. */
@@ -488,10 +533,11 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val place = resumable ?: return
         if (place.shuffle != player.shuffled) player.mode(false)
         if (place.source == null) return playOffline(favorites.first { it.key == place.row.key }, place.positionMs)
-        if (!place.row.isYandex) vkSession() else work.launch {
-            // The heart in the car needs the likes, which otherwise load only with the tab of Yandex Music.
+        val module = module(place.row.service)
+        if (module == null) vkSession() else work.launch {
+            // The heart in the car needs the likes, which otherwise load only with the tab of the service.
             try {
-                yandex.awaitPlaylists()
+                module.awaitPlaylists()
             } catch (_: IOException) {
                 // The track plays all the same; the tab loads the likes later.
             }
@@ -518,13 +564,13 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         }
     }
 
-    private fun move(delta: Int, wrap: Boolean, shuffle: Boolean): Boolean {
+    /** [from] is the place in «Загрузки»: a download that failed has already left the player. */
+    private fun move(delta: Int, wrap: Boolean, shuffle: Boolean, from: OfflineTrack? = player.track): Boolean {
         val current = online
         // A track that played resets the count; a skipped one never reached the player.
         if (player.state?.durationMs != null) skipped = 0
         if (current != null) {
-            val recent = if (current.row.isYandex) yandex.snapshot(MusicListKey(current.source, current.query))
-            else session?.listSnapshot(current.source, current.query)
+            val recent = listSnapshot(current.row.service, current.source, current.query)
             if (current.source == MusicSource.COLLECTION && recent != null && recent !== collectionSnapshot) {
                 collectionSnapshot = recent
                 val oldIndex = removedIndex ?: onlineQueue.indexOfFirst { it.sameRecording(current.row) }
@@ -553,15 +599,14 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
             playOnlineTrack(current.copy(row = next), skip = delta)
         } else {
             val queue = shownDownloads
-            val next = if (shuffle) shuffleNext(queue, player.track?.key, played) { it.key }
-            else adjacent(queue, player.track, delta, wrap)
-            startOffline(next ?: return false)
+            val next = if (shuffle) shuffleNext(queue, from?.key, played) { it.key } else adjacent(queue, from, delta, wrap)
+            startOffline(next ?: return false, skip = delta)
         }
         return true
     }
 
     private fun loadNextForQueue(current: OnlineTrack, shuffled: Boolean): Boolean {
-        if (!current.row.isYandex && session == null) return false
+        if (current.row.service == MusicService.VK && session == null) return false
         if (queuePageJob?.isActive == true) return true
         val pending = prefetchJob?.takeIf { it.isActive }
         if (pending == null && queueCursor == null) return false
@@ -583,13 +628,13 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 // The mix never runs out, so batches of repeats stop after a few requests instead of looping.
                 var attempts = if (current.source == MusicSource.MIX) 3 else Int.MAX_VALUE
                 while (added.isEmpty() && cursor != null && attempts-- > 0) {
-                    val page = retryNetwork { queuePage(current.source, current.query, current.row.isYandex, cursor) }
+                    val page = retryNetwork { queuePage(current.row.service, current.source, current.query, cursor) }
                     ensureActive()
                     if (online !== current) return@launch
                     queueCursor = page.nextPage
                     added = page.rows.filter { row ->
-                        seen.add(row.key) &&
-                            !(current.source == MusicSource.COLLECTION && !row.isYandex && session?.recentlyRemoved(row) == true)
+                        seen.add(row.key) && !(current.source == MusicSource.COLLECTION &&
+                            row.service == MusicService.VK && session?.recentlyRemoved(row) == true)
                     }
                     if (added.isNotEmpty()) onlineQueue = appendQueuePage(current.source, onlineQueue, added)
                     cursor = page.nextPage
@@ -623,14 +668,14 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         if (!wanted) return
         prefetchJob = work.launch {
             try {
-                val page = retryNetwork { queuePage(track.source, track.query, track.row.isYandex, cursor) }
+                val page = retryNetwork { queuePage(track.row.service, track.source, track.query, cursor) }
                 // A queue replaced meanwhile has pages of its own.
                 if (queueCursor !== cursor) return@launch
                 queueCursor = page.nextPage
                 val seen = onlineQueue.mapTo(mutableSetOf()) { it.key }
                 onlineQueue = appendQueuePage(track.source, onlineQueue, page.rows.filter { row ->
-                    seen.add(row.key) &&
-                        !(track.source == MusicSource.COLLECTION && !row.isYandex && session?.recentlyRemoved(row) == true)
+                    seen.add(row.key) && !(track.source == MusicSource.COLLECTION &&
+                        row.service == MusicService.VK && session?.recentlyRemoved(row) == true)
                 })
             } catch (error: CancellationException) {
                 throw error
@@ -666,10 +711,22 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
      * A track the queue reached by itself that cannot play is passed over, as the VK website does, a few in a row at most.
      * A lost connection, sign-in or a refusal of VK would fail every next track too, so the queue stops on them.
      */
-    private fun skipFailed(error: Exception?): Boolean {
+    private fun skipFailed(error: Exception?, file: OfflineTrack? = null): Boolean {
         if (skipDirection == 0 || skipped >= SKIP_LIMIT || error != null && !trackFault(error)) return false
         skipped++
-        return move(skipDirection, wrap = false, shuffle = player.shuffled)
+        return move(skipDirection, wrap = false, shuffle = player.shuffled, from = file)
+    }
+
+    /** The player gave up on a stream or on the download [file]. */
+    private fun playerFailed(file: OfflineTrack?) {
+        val skipped = skipFailed(null, file)
+        if (!skipped) online = null
+        if (file?.external != null) work.launch {
+            if (library.has(file)) return@launch
+            // The user has deleted it from their folder, so it can be saved again.
+            favorites = favorites - file
+            if (!skipped) offlineNotice = "Файла этого трека больше нет в вашей папке"
+        }
     }
 
     /** A dropped connection gets two more tries; refusals and sign-in problems are final. */
@@ -678,8 +735,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
             try {
                 return request()
             } catch (error: IOException) {
-                if (error is VkApiError || error is VkListLoginRequired || error is YandexLoginRequired ||
-                    error is YandexPlusRequired) throw error
+                if (error is VkApiError || error is ServiceRefusal) throw error
             }
             delay(wait)
         }
@@ -724,7 +780,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         work.launch {
             try {
                 libraryStartup.join()
-                val old = favorites.filter { it.trackId == null && !isYandexKey(it.key) }
+                val old = favorites.filter { it.trackId == null && serviceOf(it.key) == MusicService.VK }
                 if (old.isEmpty()) return@launch
                 val ids = vk.trackIds(old.map { it.key })
                 for (track in old) {
@@ -746,27 +802,34 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         }
     }
 
-    private suspend fun queuePage(source: MusicSource, query: String, yandexList: Boolean, cursor: VkCursor?): VkListPage =
-        if (yandexList) yandex.loadQueuePage(MusicListKey(source, query), cursor)
-        else (session ?: throw IOException("VK session is closed")).loadQueuePage(MusicListKey.of(source, query), cursor)
+    /** The loaded part of a list of [service]. */
+    private fun listSnapshot(service: MusicService, source: MusicSource, query: String): MusicSnapshot? =
+        if (service == MusicService.VK) session?.listSnapshot(source, query)
+        else module(service)?.snapshot(MusicListKey(source, query))
+
+    private suspend fun queuePage(service: MusicService, source: MusicSource, query: String, cursor: VkCursor?): VkListPage =
+        module(service)?.loadQueuePage(MusicListKey(source, query), cursor)
+            ?: (session ?: throw IOException("VK session is closed")).loadQueuePage(MusicListKey.of(source, query), cursor)
 
     private suspend fun stream(row: MusicRow): VkStream =
-        if (row.isYandex) yandex.stream(row) else (session ?: throw IOException("VK session is closed")).stream(row)
+        module(row.service)?.stream(row) ?: (session ?: throw IOException("VK session is closed")).stream(row)
 
     /** Copies what the stream has cached and downloads only the rest; returns the duration the file must have. */
     private suspend fun download(row: MusicRow, audio: File, cover: File): Long {
-        val expected = if (row.isYandex) row.durationMs ?: throw IOException("Yandex track has no duration") else null
         // The playing link is reused only when everything is cached: a part still missing may need a fresh link.
         val source = player.streamOf(row)?.takeIf { player.streamLoaded } ?: stream(row)
-        copyStream(applicationContext, row.key, source, audio, if (row.isYandex) 300_000_000 else 100_000_000)
-        if (row.isYandex) yandex.downloadCover(row, cover) else downloadVkCover(row, cover, source.userAgent)
-        return expected ?: source.duration
+        // A link without a length, as from Yandex, is checked against the length in the list.
+        val expected = source.duration.takeIf { it > 0 } ?: row.durationMs ?: throw IOException("The track has no duration")
+        copyStream(applicationContext, row.key, source, audio, if (row.service == MusicService.VK) 100_000_000 else 300_000_000)
+        downloadCover(row.cover, cover, source.userAgent)
+        return expected
     }
 
-    private fun failure(error: Exception, fallback: String): String = when (error) {
-        is YandexPlusRequired -> "Для полных треков нужна подписка Яндекс Плюс"
-        is YandexLoginRequired -> "Войдите в Яндекс Музыку снова"
-        else -> fallback
+    private fun failure(error: Exception, fallback: String, service: MusicService): String = when (error) {
+        is ServiceRefusal -> error.message ?: fallback
+        is SaveFolderUnavailable -> "Папка для треков недоступна. Выберите её заново в настройках"
+        // Where YouTube is blocked, it is the connection that needs the user, not the track.
+        else -> if (service == MusicService.YOUTUBE && !trackFault(error)) "$fallback. ${service.unreachable}" else fallback
     }
 
     private fun clearPlayback() {
@@ -806,17 +869,22 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val single = removing.size == 1
         offlineNotice = null
         work.launch {
-            try {
-                for (track in removing) {
-                    library.remove(track)
-                    favorites = favorites - track
-                }
-                showIdle()
-                offlineNotice = if (single) "Трек удалён с телефона" else "Загрузки удалены"
+            var failed = false
+            for (track in removing) try {
+                library.remove(track)
+                favorites = favorites - track
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                offlineNotice = if (single) "Не удалось удалить сохранённый трек" else "Не удалось удалить все загрузки"
+                // The others go all the same.
+                failed = true
+            }
+            library.removeHidden((removing - favorites.toSet()).map { it.key }.toSet(), favorites)
+            showIdle()
+            offlineNotice = when {
+                !failed -> if (single) "Трек удалён с телефона" else "Загрузки удалены"
+                single -> "Не удалось удалить сохранённый трек"
+                else -> "Не удалось удалить все загрузки"
             }
         }
     }
@@ -1018,9 +1086,10 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val state = card?.controls
         val builder = Notification.Builder(this, CHANNEL_ID)
             // The app's cat with the service the track comes from.
-            .setSmallIcon(when (card?.yandex) {
-                true -> R.drawable.ic_stat_yandex
-                false -> R.drawable.ic_stat_vk
+            .setSmallIcon(when (card?.service) {
+                MusicService.VK -> R.drawable.ic_stat_vk
+                MusicService.YANDEX -> R.drawable.ic_stat_yandex
+                MusicService.YOUTUBE -> R.drawable.ic_stat_youtube
                 null -> R.drawable.ic_stat_musichub
             })
             .setContentTitle(card?.title ?: getString(R.string.app_name))
@@ -1089,7 +1158,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
             }
         }
         val card = Card(player.title, player.artist, player.durationMs, state, artwork,
-            (online?.row?.isYandex ?: this.player.track?.key?.let(::isYandexKey)) == true)
+            (online?.row?.key ?: this.player.track?.key)?.let(::serviceOf))
         val cardChanged = card != shownCard
         if (cardChanged) {
             shownCard = card
@@ -1184,7 +1253,7 @@ internal fun <T> shuffleNext(items: List<T>, current: String?, played: MutableSe
 internal fun trackFault(error: Exception): Boolean = when (error) {
     is java.net.SocketException, is java.net.UnknownHostException, is java.io.InterruptedIOException,
     is java.io.EOFException, is javax.net.ssl.SSLException,
-    is VkApiError, is VkListLoginRequired, is YandexLoginRequired, is YandexPlusRequired -> false
+    is VkApiError, is ServiceRefusal -> false
     else -> true
 }
 

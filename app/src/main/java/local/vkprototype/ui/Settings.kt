@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import local.vkprototype.BuildConfig
 import local.vkprototype.data.EqualizerSettings
+import local.vkprototype.modules.MusicService
 
 internal val THEMES = listOf("Системная", "Светлая", "Тёмная")
 
@@ -45,6 +46,11 @@ internal fun downloadsSummary(context: Context, count: Int, bytes: Long?): Strin
     if (count == 0) "Пока ничего не скачано"
     else tracksCount(count) + (bytes?.let { " · " + Formatter.formatShortFileSize(context, it) } ?: "")
 
+/** The section of a module; [account] names who is signed in, or is null when nobody is. */
+internal class ModuleSetting(
+    val service: MusicService, val enabled: Boolean, val account: String?, val onEnabled: (Boolean) -> Unit, val onAccount: () -> Unit,
+)
+
 @Composable
 internal fun SettingsScreen(
     diagnostic: suspend () -> String?,
@@ -56,6 +62,9 @@ internal fun SettingsScreen(
     onDownloads: () -> Unit,
     autoDownload: Boolean,
     onAutoDownload: (Boolean) -> Unit,
+    saveFolder: String?,
+    onSaveFolder: () -> Unit,
+    onOwnMemory: () -> Unit,
     canClearDownloads: Boolean,
     onClearDownloads: () -> Unit,
     vkPlaylists: Boolean,
@@ -64,10 +73,7 @@ internal fun SettingsScreen(
     onClearCache: () -> Unit,
     canSignOut: Boolean,
     onSignOut: () -> Unit,
-    yandexEnabled: Boolean,
-    onYandexEnabled: (Boolean) -> Unit,
-    yandexAccount: String?,
-    onYandexAccount: () -> Unit,
+    modules: List<ModuleSetting>,
     updateLabel: String,
     updateEnabled: Boolean,
     onUpdate: () -> Unit,
@@ -106,6 +112,11 @@ internal fun SettingsScreen(
                 "Треки из «Моей музыки» и плейлистов сохраняются на телефон, пока играют",
                 Modifier.toggleable(autoDownload, role = Role.Switch, onValueChange = onAutoDownload),
             ) { Switch(autoDownload, null) }
+            SettingRow(AppIcons.Folder, "Папка для новых треков", saveFolder ?: "Память приложения",
+                Modifier.clickable(role = Role.Button, onClick = onSaveFolder)) {
+                if (saveFolder != null) IconButton(onClick = onOwnMemory) { Icon(AppIcons.Close, "Сохранять в память приложения") }
+                else Icon(AppIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             SettingRow(AppIcons.Delete, "Удалить все загрузки", null,
                 Modifier.clickable(enabled = canClearDownloads, role = Role.Button, onClick = onClearDownloads),
                 enabled = canClearDownloads)
@@ -120,28 +131,34 @@ internal fun SettingsScreen(
                 Modifier.toggleable(vkPlaylists, role = Role.Switch, onValueChange = onVkPlaylists),
             ) { Switch(vkPlaylists, null) }
             SettingRow(AppIcons.Refresh, "Сбросить кэш списков",
-                if (yandexEnabled) "Списки VK и Яндекс Музыки загрузятся заново" else "«Моя музыка» и чарт заново загрузятся из VK",
+                if (modules.any { it.enabled }) "Списки всех сервисов загрузятся заново" else "«Моя музыка» и чарт заново загрузятся из VK",
                 Modifier.clickable(enabled = canClearCache, role = Role.Button, onClick = onClearCache), enabled = canClearCache)
             SettingRow(AppIcons.Logout, "Выйти из аккаунта VK", null,
                 Modifier.clickable(enabled = canSignOut, role = Role.Button, onClick = onSignOut), enabled = canSignOut)
         }
 
-        SettingsSection("Яндекс Музыка")
-        SettingsGroup {
-            SettingRow(
-                AppIcons.MusicNote,
-                "Яндекс Музыка",
-                "Поиск, Моя волна, «Мне нравится» и плейлисты рядом с VK",
-                Modifier.toggleable(yandexEnabled, role = Role.Switch, onValueChange = onYandexEnabled),
-            ) { Switch(yandexEnabled, null) }
-            if (yandexEnabled) {
-                // The account line is the sign-out button once signed in.
+        for (module in modules) {
+            SettingsSection(module.service.title)
+            SettingsGroup {
                 SettingRow(
-                    if (yandexAccount != null) AppIcons.Logout else AppIcons.FavoriteBorder,
-                    if (yandexAccount != null) "Выйти из Яндекс Музыки" else "Войти в Яндекс Музыку",
-                    yandexAccount ?: "Для прослушивания нужна подписка Плюс",
-                    Modifier.clickable(role = Role.Button, onClick = onYandexAccount),
-                )
+                    AppIcons.MusicNote,
+                    module.service.title,
+                    when (module.service) {
+                        MusicService.YOUTUBE -> "Поиск, чарт, микс, «Мне нравится» и плейлисты рядом с VK. В России нужен VPN"
+                        else -> "Поиск, Моя волна, «Мне нравится» и плейлисты рядом с VK"
+                    },
+                    Modifier.toggleable(module.enabled, role = Role.Switch, onValueChange = module.onEnabled),
+                ) { Switch(module.enabled, null) }
+                if (module.enabled) {
+                    // The account line is the sign-out button once signed in.
+                    SettingRow(
+                        if (module.account != null) AppIcons.Logout else AppIcons.FavoriteBorder,
+                        if (module.account != null) "Выйти из ${module.service.of}" else "Войти в ${module.service.to}",
+                        module.account ?: if (module.service == MusicService.YANDEX) "Для прослушивания нужна подписка Плюс"
+                            else "Без входа нет «Мне нравится» и плейлистов",
+                        Modifier.clickable(role = Role.Button, onClick = module.onAccount),
+                    )
+                }
             }
         }
 

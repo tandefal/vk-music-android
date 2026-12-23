@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import local.vkprototype.modules.MusicService
 import local.vkprototype.playback.BEAT_RATE
 import local.vkprototype.playback.beatTrack
 import local.vkprototype.vkweb.MixSelection
@@ -69,30 +70,28 @@ private val glows = listOf(
     Glow(Color(0xFF7B4DFF), -0.12f, 0.06f, 0.46f, 0.66f, 5.1f, 0.5f),
 )
 
-// My Wave moves the same way in the warm colors of Yandex Music.
-private val waveGlows = listOf(
-    Glow(Color(0xFFFFCC00), -0.22f, -0.16f, 0.55f, 0.6f, 0f, 1f),
-    Glow(Color(0xFFFF7A00), 0.22f, -0.04f, 0.5f, 0.46f, 1.7f, 0.6f),
-    Glow(Color(0xFFFF3D6E), 0.02f, 0.2f, 0.56f, 0.37f, 3.4f, 0.85f),
-    Glow(Color(0xFFB548C6), -0.12f, 0.06f, 0.46f, 0.66f, 5.1f, 0.5f),
-)
+/** The same lights in the colors of another service. */
+private fun glows(vararg colors: Long) = glows.mapIndexed { i, it -> Glow(Color(colors[i]), it.x, it.y, it.radius, it.speed, it.phase, it.beat) }
+
+private val waveGlows = glows(0xFFFFCC00, 0xFFFF7A00, 0xFFFF3D6E, 0xFFB548C6)
+private val youtubeGlows = glows(0xFFFF0033, 0xFFFF6A3D, 0xFFD5006D, 0xFF7B2FF7)
 
 /** Colors of the lines of light: the haze they wind through, its second color, and the lines on a dark and a light theme. */
 private class Lines(val body: Color, val tip: Color, val onDark: Color, val onLight: Color)
 
 private val vkLines = Lines(Color(0xFF7B4DFF), Color(0xFFB548C6), Color(0xFF7FD8FF), Color(0xFF5B2FE0))
 private val waveLines = Lines(Color(0xFFFF7A00), Color(0xFFFF3D6E), Color(0xFFFFE08A), Color(0xFFE0440E))
+private val youtubeLines = Lines(Color(0xFFFF0033), Color(0xFFD5006D), Color(0xFFFFB3A7), Color(0xFFC4002B))
 
 /**
- * The main screen: VK Mix or Yandex My Wave over moving lights, with the playing track under the play button and the
- * [service] choice below it. Only VK Mix has [onSettings]. [playing] is this mix; [music] is anything playing, which the
+ * The main screen: the endless mix of a service over moving lights in its colors, with the playing track under the play
+ * button and the [switch] of services below it. Only VK Mix has [onSettings]. [playing] is this mix; [music] is anything playing, which the
  * lights follow whatever list it comes from, with its [audio] and [streamPulse].
  */
 @Composable
 internal fun MixScreen(
-    title: String,
+    service: MusicService,
     label: String,
-    yandex: Boolean,
     playing: Boolean,
     music: Boolean,
     preparing: Boolean,
@@ -107,7 +106,7 @@ internal fun MixScreen(
     onOpenPlayer: () -> Unit,
     onNext: () -> Unit,
     onSettings: (() -> Unit)?,
-    service: (@Composable () -> Unit)? = null,
+    switch: (@Composable () -> Unit)? = null,
 ) {
     // The lights follow the bass of the playing track once its file is decoded, a few seconds after it starts.
     val beats by produceState<FloatArray?>(null, audio) {
@@ -115,8 +114,12 @@ internal fun MixScreen(
         value = audio?.let { beatTrack(it) }
     }
     Box(Modifier.fillMaxSize()) {
-        MixBackdrop(if (yandex) waveGlows else glows, if (yandex) waveLines else vkLines, music, animate, beats, position,
-            streamPulse, Modifier.matchParentSize())
+        val (lights, lines) = when (service) {
+            MusicService.VK -> glows to vkLines
+            MusicService.YANDEX -> waveGlows to waveLines
+            MusicService.YOUTUBE -> youtubeGlows to youtubeLines
+        }
+        MixBackdrop(lights, lines, music, animate, beats, position, streamPulse, Modifier.matchParentSize())
         // The title and the play button keep their place whatever comes and goes around them: a track card, the mini player,
         // the other service. So their height follows the window, not this screen: about 210dp of the window go to the system
         // bars, the header and the tabs, and the middle of the button, 200dp below the top of the title, stands at 45% of the
@@ -128,7 +131,7 @@ internal fun MixScreen(
                 .padding(barsPadding(start = 24.dp, top = top, end = 24.dp, bottom = 16.dp)),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.displayLarge,
+            Text(service.mix, Modifier.semantics { heading() }, style = MaterialTheme.typography.displayLarge,
                 fontWeight = FontWeight.Black, textAlign = TextAlign.Center, maxLines = 1,
                 autoSize = TextAutoSize.StepBased(24.sp, MaterialTheme.typography.displayLarge.fontSize))
             Text(label.ifEmpty { "Музыкальные рекомендации для вас" }, Modifier.padding(top = 8.dp),
@@ -148,9 +151,9 @@ internal fun MixScreen(
             AnimatedVisibility(track != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                 (track ?: shown)?.let { MixTrack(it, localCover, collection, onOpenPlayer, onNext) }
             }
-            if (service != null) Box(Modifier.padding(top = 20.dp)) { service() }
+            if (switch != null) Box(Modifier.padding(top = 20.dp)) { switch() }
             if (onSettings != null) {
-                Glass(Modifier.padding(top = if (service != null) 12.dp else 20.dp)) {
+                Glass(Modifier.padding(top = if (switch != null) 12.dp else 20.dp)) {
                     TextButton(onClick = onSettings, contentPadding = PaddingValues(horizontal = 20.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) {
                         Icon(AppIcons.Tune, null, Modifier.size(18.dp))

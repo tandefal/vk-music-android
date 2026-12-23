@@ -1,30 +1,32 @@
 package local.vkprototype.ymusic
 
+import local.vkprototype.modules.Lyrics
+import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.Playlist
+import local.vkprototype.modules.ServiceLoginRequired
+import local.vkprototype.modules.ServiceRefusal
+import local.vkprototype.modules.lrcLyrics
+import local.vkprototype.modules.plainLyrics
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.offlineUrl
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Locale
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
-internal const val YANDEX_KEY = "ym:"
-internal fun isYandexKey(key: String) = key.startsWith(YANDEX_KEY)
-internal val MusicRow.isYandex: Boolean get() = isYandexKey(key)
-internal val MusicRow.yandexId: String get() = key.removePrefix(YANDEX_KEY)
-
-internal class YandexLoginRequired : IOException("Yandex Music sign-in is required")
-internal class YandexPlusRequired : IOException("Yandex Plus is required for full tracks")
+internal class YandexPlusRequired : ServiceRefusal("Для полных треков нужна подписка Яндекс Плюс")
 
 internal data class YandexAccount(val uid: Long, val login: String, val plus: Boolean)
-internal data class YandexPlaylist(val owner: Long, val kind: Long, val title: String, val count: Int, val cover: String? = null) {
-    val id: String get() = "$owner:$kind"
-}
 internal class YandexWave(val session: String, val rows: List<MusicRow>)
 
 // The Yandex Music app's own sign-in: Yandex ID returns the token in the fragment of a music.yandex.ru link.
@@ -60,7 +62,7 @@ internal class YandexMusicClient(private val token: String) {
         val result = obj("GET", "/account/status")
         val account = result.optJSONObject("account") ?: throw IOException("Yandex account is missing")
         // Without a valid token Yandex still answers, but with an anonymous account.
-        val uid = account.optLong("uid").takeIf { it > 0 } ?: throw YandexLoginRequired()
+        val uid = account.optLong("uid").takeIf { it > 0 } ?: throw ServiceLoginRequired(MusicService.YANDEX)
         return YandexAccount(uid, account.optString("login").take(100), result.optJSONObject("plus")?.optBoolean("hasPlus") == true)
     }
 
@@ -71,7 +73,7 @@ internal class YandexMusicClient(private val token: String) {
         if (ids.isEmpty()) emptyList()
         else parseYandexTracks(array("POST", "/tracks", form = "track-ids=${ids.joinToString(",")}&with-positions=false"))
 
-    fun playlists(uid: Long): List<YandexPlaylist> =
+    fun playlists(uid: Long): List<Playlist> =
         parseYandexPlaylists(array("GET", "/users/$uid/playlists/list"), array("GET", "/users/$uid/likes/playlists"))
 
     fun playlistIds(owner: Long, kind: Long): List<String> = ids(obj("GET", "/users/$owner/playlists/$kind").optJSONArray("tracks"))
@@ -95,6 +97,22 @@ internal class YandexMusicClient(private val token: String) {
             json = JSONObject().put("queue", JSONArray(queue)))
         val id = result.optString("radioSessionId").takeIf(waveId::matches) ?: throw IOException("Yandex wave session is missing")
         return YandexWave(id, parseYandexTracks(result.optJSONArray("sequence"), nested = true))
+    }
+
+    /** The words of a track, with the times of the lines when Yandex has them; some older ones are only in the supplement. */
+    fun lyrics(id: String): Lyrics? = lyricsFile(id, "LRC")?.let(::lrcLyrics) ?: lyricsFile(id, "TEXT")?.let(::plainLyrics)
+        ?: obj("GET", "/tracks/$id/supplement").optJSONObject("lyrics")?.optString("fullLyrics")?.let(::plainLyrics)
+
+    private fun lyricsFile(id: String, format: String): String? {
+        val time = System.currentTimeMillis() / 1_000
+        val sign = URLEncoder.encode(yandexLyricsSign(checked(id), time), "UTF-8")
+        val file = try {
+            obj("GET", "/tracks/$id/lyrics?format=$format&timeStamp=$time&sign=$sign").optString("downloadUrl")
+        } catch (_: FileNotFoundException) {
+            return null
+        }
+        val link = offlineUrl(file, YANDEX_HOSTS) ?: throw IOException("Yandex lyrics link is not allowed")
+        return String(fetch(link, "GET", null, false, 500_000), Charsets.UTF_8)
     }
 
     fun audioUrl(id: String): URI {
@@ -137,7 +155,8 @@ internal class YandexMusicClient(private val token: String) {
                 connection.outputStream.use { it.write(body.first.toByteArray()) }
             }
             val code = connection.responseCode
-            if (code == 401) throw YandexLoginRequired()
+            if (code == 401) throw ServiceLoginRequired(MusicService.YANDEX)
+            if (code == 404) throw FileNotFoundException("Yandex Music has nothing at this address")
             if (code != 200) throw IOException("Yandex Music returned HTTP $code")
             return connection.inputStream.use { input ->
                 val output = ByteArrayOutputStream()
@@ -181,12 +200,12 @@ internal fun parseYandexTrack(json: JSONObject?, index: Int): MusicRow? {
     }.joinToString(", ")
     val duration = json.optLong("durationMs").takeIf { it > 0 }
     val cover = yandexCover(json.optString("coverUri"))
-    return MusicRow(YANDEX_KEY + id, index, (if (version.isEmpty()) title else "$title ($version)").take(300), artist.take(300),
+    return MusicRow(MusicService.YANDEX.prefix + id, index, (if (version.isEmpty()) title else "$title ($version)").take(300), artist.take(300),
         duration?.let { String.format(Locale.ROOT, "%d:%02d", it / 60_000, it / 1_000 % 60) }.orEmpty(),
         cover = cover, durationMs = duration)
 }
 
-internal fun parseYandexPlaylists(own: JSONArray, liked: JSONArray): List<YandexPlaylist> = buildList {
+internal fun parseYandexPlaylists(own: JSONArray, liked: JSONArray): List<Playlist> = buildList {
     fun put(json: JSONObject?) {
         if (json == null) return
         val owner = json.optLong("uid").takeIf { it > 0 } ?: json.optJSONObject("owner")?.optLong("uid")?.takeIf { it > 0 } ?: return
@@ -195,7 +214,7 @@ internal fun parseYandexPlaylists(own: JSONArray, liked: JSONArray): List<Yandex
         // A playlist without its own picture shows a mosaic of its track covers; the first one stands for it.
         val cover = json.optJSONObject("cover")?.let { yandexCover(it.optString("uri")) ?: yandexCover(it.optJSONArray("itemsUri")?.optString(0)) }
             ?: yandexCover(json.optString("ogImage"))
-        val playlist = YandexPlaylist(owner, kind, title.take(200), json.optInt("trackCount"), cover)
+        val playlist = Playlist("$owner:$kind", title.take(200), json.optInt("trackCount"), cover)
         if (none { it.id == playlist.id }) add(playlist)
     }
     for (index in 0 until own.length()) put(own.optJSONObject(index))
@@ -213,6 +232,13 @@ internal fun pickYandexDownload(options: JSONArray): URI {
     }
     return best?.optString("downloadInfoUrl")?.let { offlineUrl(it, YANDEX_HOSTS) }
         ?: throw if (best == null && previews) YandexPlusRequired() else IOException("Yandex audio source is unavailable")
+}
+
+/** Requests for lyrics carry the track and the time signed with the key of the Yandex Music app. */
+internal fun yandexLyricsSign(id: String, seconds: Long): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec("p93jhgh689SBReK6ghtw62".toByteArray(), "HmacSHA256"))
+    return Base64.getEncoder().encodeToString(mac.doFinal("$id$seconds".toByteArray()))
 }
 
 /** The signed file link built from the download info, as the Yandex Music apps do. */

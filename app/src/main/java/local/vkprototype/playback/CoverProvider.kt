@@ -14,7 +14,7 @@ import java.io.FileNotFoundException
 
 /**
  * Covers for the lists of Android Auto, which reads pictures only from content: links. A web cover comes through
- * the shared loader, which fetches only from VK and Yandex hosts; a saved one is the cover of a «Загрузки» folder.
+ * the shared loader, which fetches only from the hosts of the music services; a saved one is the cover of a «Загрузки» folder.
  */
 internal class CoverProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {

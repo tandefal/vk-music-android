@@ -30,6 +30,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import local.vkprototype.R
+import local.vkprototype.modules.Lyrics
 import org.json.JSONException
 import java.io.IOException
 
@@ -543,6 +544,8 @@ internal class VkWebSession(
     suspend fun loadQueuePage(key: MusicListKey, cursor: VkCursor?): VkListPage =
         native { client, cookie, userAgent -> client.load(key, cursor, cookie, userAgent) }
 
+    suspend fun lyrics(row: MusicRow): Lyrics? = native { client, cookie, userAgent -> client.lyrics(row, cookie, userAgent) }
+
     /** The mix settings rarely change, so VK is asked once per session. */
     suspend fun loadMixSettings(): MixSettings {
         mixSettings?.let { return it }
@@ -556,7 +559,8 @@ internal class VkWebSession(
     /** Runs a blocking request of the native client off the main thread; a sign-out or a new session drops its answer. */
     private suspend fun <T> native(request: (client: VkMusicListClient, cookie: String?, userAgent: String) -> T): T {
         val view = browser ?: throw IOException("VK session is closed")
-        if (loginInProgress || loginRequired || signingOut) throw IOException("VK session is unavailable")
+        if (loginRequired) throw VkListLoginRequired()
+        if (loginInProgress || signingOut) throw IOException("VK session is unavailable")
         val client = listClient
         val cookie = CookieManager.getInstance().getCookie(VkMusicListClient.tokenUrl)
         val userAgent = view.settings.userAgentString

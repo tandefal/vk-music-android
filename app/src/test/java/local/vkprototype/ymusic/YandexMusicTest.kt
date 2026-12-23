@@ -1,5 +1,9 @@
 package local.vkprototype.ymusic
 
+import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.Playlist
+import local.vkprototype.modules.service
+import local.vkprototype.modules.serviceId
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -21,8 +25,8 @@ class YandexMusicTest {
         assertEquals("3:25", row.duration)
         assertEquals(205_000L, row.durationMs)
         assertEquals("https://avatars.yandex.net/get-music-content/1/ab/400x400", row.cover)
-        assertTrue(row.isYandex)
-        assertEquals("123", row.yandexId)
+        assertEquals(MusicService.YANDEX, row.service)
+        assertEquals("123", row.serviceId)
     }
 
     @Test fun dropsTracksThatCannotPlayAndForeignCovers() {
@@ -86,12 +90,15 @@ class YandexMusicTest {
         assertNull(yandexToken("https://music.yandex.ru/#access_token=short"))
     }
 
+    @Test fun signsLyricsRequestsLikeTheApp() {
+        assertEquals("PFye+yzcm5Z8NVmAiTKNtWKUN32UMt7+iML/1CZnY7Q=", yandexLyricsSign("38633706", 1_700_000_003))
+    }
+
     @Test fun mergesOwnAndLikedPlaylists() {
         val own = JSONArray("""[{"uid":5,"kind":1001,"title":"Мой","trackCount":3},{"uid":5,"kind":7,"title":" "}]""")
         val liked = JSONArray("""[{"type":"playlist","playlist":{"owner":{"uid":9},"kind":3,"title":"Чужой","trackCount":10}},
             {"type":"playlist","playlist":{"uid":5,"kind":1001,"title":"Мой"}}]""")
-        assertEquals(listOf(YandexPlaylist(5, 1001, "Мой", 3), YandexPlaylist(9, 3, "Чужой", 10)), parseYandexPlaylists(own, liked))
-        assertEquals("9:3", parseYandexPlaylists(own, liked)[1].id)
+        assertEquals(listOf(Playlist("5:1001", "Мой", 3, null), Playlist("9:3", "Чужой", 10, null)), parseYandexPlaylists(own, liked))
     }
 
     @Test fun readsPlaylistPictureOrFirstMosaicCover() {

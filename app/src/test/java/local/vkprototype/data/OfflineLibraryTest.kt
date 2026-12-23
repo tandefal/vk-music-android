@@ -1,6 +1,7 @@
 package local.vkprototype.data
 
 import kotlinx.coroutines.runBlocking
+import local.vkprototype.modules.Lyrics
 import local.vkprototype.vkweb.MusicRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,5 +63,51 @@ class OfflineLibraryTest {
         assertEquals("audio", linked.audio.readText())
         assertEquals(1_000_000L, entry.lastModified())
         assertFalse(File(entry, "track.json.tmp").exists())
+    }
+
+    @Test fun aTrackWhoseFileIsOutOfReachIsHiddenButKept() = runBlocking {
+        val folder = temporaryFolder.newFolder("music")
+        val entry = File(folder, "12345678-1234-1234-1234-123456789abc")
+        assertTrue(entry.mkdirs())
+        val details = File(entry, "track.json")
+        details.writeText("""{"key":"1_2","title":"Title","artist":"Artist","external":"content://folder/track"}""")
+
+        assertEquals(emptyList<OfflineTrack>(), OfflineLibrary(folder).readAtStartup())
+        assertTrue(details.isFile)
+    }
+
+    @Test fun aRemovedTrackTakesItsOlderCopyWithIt() = runBlocking {
+        val folder = temporaryFolder.newFolder("music")
+        fun entry(name: String, details: String) = File(folder, name).also { it.mkdirs(); File(it, "track.json").writeText(details) }
+        // Saved to a memory card that is out, then once more to the app's own folder.
+        val old = entry("1", """{"key":"1_2","title":"Title","artist":"Artist","external":"content://card/track"}""")
+        val new = entry("2", """{"key":"1_2","title":"Title","artist":"Artist"}""")
+        File(new, "track.m4a").writeText("audio")
+        val other = entry("3", """{"key":"3_4","title":"Other","artist":"Artist","external":"content://card/other"}""")
+        val library = OfflineLibrary(folder)
+        val track = library.readAtStartup().single()
+
+        library.remove(track)
+        library.removeHidden(setOf(track.key), emptyList())
+
+        assertFalse(new.exists())
+        assertFalse(old.exists())
+        assertTrue(other.isDirectory)
+    }
+
+    @Test fun theWordsStayWithTheTrackAndKeepItsPlaceInTheList() = runBlocking {
+        val folder = temporaryFolder.newFolder("music")
+        val entry = File(folder, "12345678-1234-1234-1234-123456789abc")
+        assertTrue(entry.mkdirs())
+        assertTrue(entry.setLastModified(1_000_000))
+        val library = OfflineLibrary(folder)
+        val track = OfflineTrack("1_2", "Title", "Artist", File(entry, "track.m4a"))
+        assertNull(library.lyrics(track))
+
+        val words = Lyrics(listOf(Lyrics.Line("First", 1_000), Lyrics.Line("", 2_500), Lyrics.Line("Second", 61_020)))
+        library.setLyrics(track, words)
+
+        assertEquals(words, library.lyrics(track))
+        assertEquals(1_000_000L, entry.lastModified())
     }
 }

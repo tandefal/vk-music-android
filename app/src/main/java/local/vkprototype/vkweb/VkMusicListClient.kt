@@ -1,5 +1,8 @@
 package local.vkprototype.vkweb
 
+import local.vkprototype.modules.Lyrics
+import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.ServiceLoginRequired
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -9,7 +12,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
-internal class VkListLoginRequired : IOException()
+internal class VkListLoginRequired : ServiceLoginRequired(MusicService.VK)
 
 internal class VkApiError(val code: Int) : IOException("VK rejected the music request ($code)")
 
@@ -122,8 +125,7 @@ internal class VkMusicListClient {
     }
 
     fun audio(row: MusicRow, cookie: String?, userAgent: String): JSONObject {
-        if (!trackKey.matches(row.key)) throw IOException("Invalid VK track key")
-        val key = row.accessKey?.takeIf(accessKey::matches)?.let { row.key + "_" + it } ?: row.key
+        val key = audioId(row)
         return withToken(cookie, userAgent) { token ->
             val response = post("$apiOrigin/method/audio.getById?$apiQuery",
                 mapOf("audios" to key, "access_token" to token), userAgent)
@@ -134,6 +136,33 @@ internal class VkMusicListClient {
             }
             item
         }
+    }
+
+    /** The key of a track with the access key VK asks of some tracks. */
+    private fun audioId(row: MusicRow): String {
+        if (!trackKey.matches(row.key)) throw IOException("Invalid VK track key")
+        return row.accessKey?.takeIf(accessKey::matches)?.let { row.key + "_" + it } ?: row.key
+    }
+
+    /** The words of a track, or null when VK has none. */
+    fun lyrics(row: MusicRow, cookie: String?, userAgent: String): Lyrics? {
+        val params = mapOf("audio_id" to audioId(row))
+        val response = try {
+            try {
+                withToken(cookie, userAgent) { token -> call("audio.getLyrics", params, token, userAgent) }
+            } catch (error: VkApiError) {
+                if (error.code == noLyrics || error.code in limits) throw error
+                // Only the full website shows words, so VK may refuse them to the token of the mobile one.
+                val token = post(tokenUrl, mapOf("app_id" to siteId, "version" to "1"), userAgent, cookie, site)
+                    .optJSONObject("data")?.optString("access_token")?.takeIf(String::isNotBlank) ?: throw error
+                post("$apiOrigin/method/audio.getLyrics?v=$apiVersion&client_id=$siteId", params + ("access_token" to token),
+                    userAgent, origin = site).also(::checkApiError).getJSONObject("response")
+            }
+        } catch (error: VkApiError) {
+            if (error.code == noLyrics) return null
+            throw error
+        }
+        return parseVkLyrics(response)
     }
 
     /** Adds the track to My Music and returns the key of the copy VK keeps there. */
@@ -221,7 +250,8 @@ internal class VkMusicListClient {
         throw VkApiError(code)
     }
 
-    private fun post(url: String, params: Map<String, String>, userAgent: String, cookie: String? = null): JSONObject {
+    private fun post(url: String, params: Map<String, String>, userAgent: String, cookie: String? = null,
+                     origin: String = "https://m.vk.ru"): JSONObject {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
@@ -230,8 +260,8 @@ internal class VkMusicListClient {
             connection.readTimeout = 25_000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            connection.setRequestProperty("Origin", "https://m.vk.ru")
-            connection.setRequestProperty("Referer", "https://m.vk.ru/")
+            connection.setRequestProperty("Origin", origin)
+            connection.setRequestProperty("Referer", "$origin/")
             connection.setRequestProperty("User-Agent", userAgent)
             if (cookie != null) connection.setRequestProperty("Cookie", cookie)
             val form = params.entries.joinToString("&") { (key, value) ->
@@ -262,6 +292,11 @@ internal class VkMusicListClient {
         private const val clientId = "7879029"
         private const val apiVersion = "5.291"
         private const val apiQuery = "v=$apiVersion&client_id=$clientId&vk_platform=mvk"
+        private const val site = "https://vk.ru"
+        private const val siteId = "6287487"
+        private const val noLyrics = 104
+        /** Too many requests and the captcha: about the account, so another token does not help. */
+        private val limits = setOf(6, 9, 14, 29)
         // One request covers about an hour of the mix, so the stream rarely asks VK for more.
         private const val mixBatch = 20
         private const val audioPage = 200
@@ -313,6 +348,18 @@ internal fun parseVkAudioPage(response: JSONObject, offset: Int): VkListPage {
     return VkListPage(parseVkAudioRows(items, offset), VkCursor(next).takeIf { items.length() > 0 && next < response.optInt("count") })
 }
 
+/** An `audio.getLyrics` answer: lines with their times in milliseconds or, for some tracks, only the text. */
+internal fun parseVkLyrics(response: JSONObject): Lyrics? {
+    val lyrics = response.optJSONObject("lyrics") ?: return null
+    val timed = lyrics.optJSONArray("timestamps")
+    val text = lyrics.optJSONArray("text")
+    val lines = if (timed != null) (0 until timed.length()).mapNotNull(timed::optJSONObject).map { line ->
+        // A pause in the singing has times but no line.
+        Lyrics.Line(if (line.isNull("line")) "" else line.optString("line").trim(), line.optLong("begin"))
+    } else (0 until (text?.length() ?: 0)).map { Lyrics.Line(text?.optString(it).orEmpty().trim()) }
+    return if (lines.any { it.text.isNotEmpty() }) Lyrics(lines) else null
+}
+
 /** Track keys ("owner_id") of an `audio.getById` answer with the shared `track_id` VK gives the recording. */
 internal fun parseVkTrackIds(items: JSONArray): Map<String, Long> = buildMap {
     for (index in 0 until items.length()) {
@@ -354,10 +401,13 @@ internal fun parseVkAudioRows(items: JSONArray, offset: Int): List<MusicRow> = b
         val id = audio.optLong("id")
         val title = audio.optString("title").trim()
         if (owner == 0L || id <= 0L || title.isBlank()) continue
+        // VK keeps «Remix» or «Remastered 2014» apart from the name.
+        val version = if (audio.isNull("subtitle")) "" else audio.optString("subtitle").trim()
         val duration = audio.optInt("duration").coerceAtLeast(0)
         val thumb = audio.optJSONObject("thumb") ?: audio.optJSONObject("album")?.optJSONObject("thumb")
         val cover = thumb?.optString("photo_300")?.takeIf { it.startsWith("https://") && it.length <= 2048 }
-        add(MusicRow(owner.toString() + "_" + id, index + offset, title.take(300), audio.optString("artist").trim().take(300),
+        add(MusicRow(owner.toString() + "_" + id, index + offset,
+            (if (version.isEmpty()) title else "$title ($version)").take(300), audio.optString("artist").trim().take(300),
             String.format(Locale.ROOT, "%d:%02d", duration / 60, duration % 60), audio.opt("like") as? Boolean, cover,
             audio.optString("access_key").takeIf(String::isNotBlank), audio.optLong("track_id").takeIf { it > 0 }))
     }

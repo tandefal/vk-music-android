@@ -5,12 +5,16 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import local.vkprototype.vkweb.offlineUrl
 import local.vkprototype.ymusic.YANDEX_COVER_HOSTS
+import local.vkprototype.ytmusic.YOUTUBE_COVER_HOSTS
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URI
+
+/** The hosts covers may come from, with their subdomains. */
+internal val COVER_HOSTS = setOf("vkuserphoto.ru", "userapi.com") + YANDEX_COVER_HOSTS + YOUTUBE_COVER_HOSTS
 
 // Track lists show dozens of covers at once; keep decoded bitmaps instead of downloading them on every scroll.
 private val artworkCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
@@ -40,12 +44,7 @@ private fun decodeArtwork(url: String?, local: File?, maxSize: Int): Bitmap? {
     }
     if (url == null) return null
     return try {
-        val uri = URI(url)
-        val host = uri.host.orEmpty()
-        if (uri.scheme != "https" || uri.userInfo != null || uri.port !in setOf(-1, 443) ||
-            !host.endsWith(".vkuserphoto.ru") && !host.endsWith(".userapi.com") && host !in YANDEX_COVER_HOSTS
-        ) return null
-        val connection = uri.toURL().openConnection() as HttpURLConnection
+        val connection = (offlineUrl(url, COVER_HOSTS) ?: return null).toURL().openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 3_000
@@ -72,8 +71,6 @@ private fun decodeArtwork(url: String?, local: File?, maxSize: Int): Bitmap? {
             connection.disconnect()
         }
     } catch (_: IOException) {
-        null
-    } catch (_: java.net.URISyntaxException) {
         null
     }
 }

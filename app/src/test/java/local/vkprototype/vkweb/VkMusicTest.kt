@@ -130,6 +130,18 @@ class VkMusicTest {
         assertFalse(vkAudioRestored(JSONObject("{}"), "5_77"))
     }
 
+    @Test fun lyricsComeWithTimesOrAsText() {
+        val timed = parseVkLyrics(JSONObject("""
+            {"lyrics":{"language":"en","timestamps":[{"line":"One","begin":1200,"end":3000},{"line":null,"interlude":true,"begin":3000,"end":9000},
+              {"line":"Two","begin":9000,"end":11000}]}}
+        """.trimIndent()))
+        assertEquals(listOf("One" to 1_200L, "" to 3_000L, "Two" to 9_000L), timed?.lines?.map { it.text to it.startMs })
+
+        val text = parseVkLyrics(JSONObject("""{"lyrics":{"language":"ru","text":["Раз","","Два"]}}"""))
+        assertEquals(listOf("Раз" to null, "" to null, "Два" to null), text?.lines?.map { it.text to it.startMs })
+        assertNull(parseVkLyrics(JSONObject("""{"credits":"Автор"}""")))
+    }
+
     @Test fun listErrorsNameTheirCause() {
         assertEquals("Нет связи с VK", listFailure(java.net.SocketTimeoutException()).title)
         assertEquals("VK прислал непонятный ответ", listFailure(org.json.JSONException("bad")).title)
@@ -144,13 +156,14 @@ class VkMusicTest {
               {"id":"chosen","blocks":[{"audios_ids":["2_2","1_1","2_2"]},{"audios_ids":["3_3"]}]}],
               "default_section":"chosen"},
               "audios":[{"owner_id":1,"id":1,"title":"One","artist":"A","duration":61,"like":true},
-                {"owner_id":2,"id":2,"title":"Two","artist":"B","duration":3600,"like":false},
-                {"owner_id":3,"id":3,"title":"Three","artist":"C","duration":0,"like":true}]}
+                {"owner_id":2,"id":2,"title":"Two","subtitle":"Axel Boman Mix","artist":"B","duration":3600,"like":false},
+                {"owner_id":3,"id":3,"title":"Three","subtitle":null,"artist":"C","duration":0,"like":true}]}
         """.trimIndent())
         val rows = parseVkSearchRows(response)
 
         assertEquals(listOf("2_2", "1_1", "3_3"), rows.map { it.key })
         assertEquals(listOf(0, 1, 2), rows.map { it.index })
+        assertEquals(listOf("Two (Axel Boman Mix)", "One", "Three"), rows.map { it.title })
         assertEquals(listOf("60:00", "1:01", "0:00"), rows.map { it.duration })
         assertEquals(listOf(false, true, true), rows.map { it.saved })
     }
