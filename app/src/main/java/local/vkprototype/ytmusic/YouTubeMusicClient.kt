@@ -36,7 +36,7 @@ private class YouTubeApp(val host: String, val agent: String, val client: String
  * or NewPipeExtractor (ClientsConstants.java).
  */
 private val players = listOf(
-    YouTubeApp("music.youtube.com", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) " +
+    YouTubeApp("www.youtube.com", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) " +
         "Version/17.5 Safari/605.1.15",
         """{"clientName":"VISIONOS","clientVersion":"0.1","deviceMake":"Apple","deviceModel":"RealityDevice14,1",
             "osName":"VISION_OS","osVersion":"1.3","platform":"MOBILE","hl":"en"}""", number = 101, format = 1),
@@ -49,38 +49,30 @@ private val players = listOf(
             "osName":"iPhone","osVersion":"18.3.2.22D82","hl":"en"}""", number = 92),
 )
 
-// Only the phone app gets the times of the lines.
-private val lyricsApp = YouTubeApp("www.youtube.com",
-    "com.google.ios.youtubemusic/7.27.0 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
-    """{"clientName":"IOS_MUSIC","clientVersion":"7.27.0","deviceMake":"Apple","deviceModel":"iPhone16,2",
-        "osName":"iPhone","osVersion":"18.1.0.22B83","platform":"MOBILE","hl":"ru"}""", number = 26, format = 1)
-
-// The way over www.youtube.com sets all cookies of the sign-in before YouTube Music opens.
-internal const val YOUTUBE_LOGIN_URL = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=" +
-    "https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
+internal const val YOUTUBE_LOGIN_URL = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F"
 internal val YOUTUBE_COVER_HOSTS = setOf("googleusercontent.com", "ggpht.com", "ytimg.com")
 private val audioHosts = setOf("googlevideo.com")
-private const val SITE = "https://music.youtube.com"
+private const val SITE = "https://www.youtube.com"
 private const val API_HOST = "youtubei.googleapis.com"
 private const val BROWSER =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 // The answer to the cookie question of the EU, which the site otherwise asks instead of answering.
 private const val CONSENT = "SOCS=CAI"
-private const val SONGS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+
 private const val AAC = 140
 private const val VIDEO = 18
 private const val VISITOR = "visitor_id"
 /** Starts the id of the playlist that is the radio of a track. */
-private const val RADIO = "RDAMVM"
+private const val RADIO = "RD"
 
-private const val CLOSED = "YouTube Music не работает в стране вашего подключения. Выберите в VPN другую"
-private const val REFUSED = "YouTube отказал этому подключению. Выберите в VPN другой сервер или повторите позже"
+private const val CLOSED = "YouTube недоступен в текущем регионе"
+private const val REFUSED = "YouTube не разрешил воспроизведение или не ответил через HYDRA"
 private const val OUTDATED = "YouTube больше не отдаёт звук этой версии приложения. Обновите приложение"
 
 private val videoId = Regex("[A-Za-z0-9_-]{11}")
 private val playlistId = Regex("[A-Za-z0-9_-]{2,120}")
 // Page tokens and visitor ids come already escaped for an address.
-private val tokenPattern = Regex("[A-Za-z0-9_%=-]{1,20000}")
+private val tokenPattern = Regex("[A-Za-z0-9_%=+/-]{1,20000}")
 private val cookiePattern = Regex("[ -~]{1,16384}")
 private val clock = Regex("(?:\\d{1,2}:)?\\d{1,2}:\\d{2}")
 private val coverSize = Regex("=w\\d+-h\\d+")
@@ -88,14 +80,14 @@ private val letters = ('a'..'z') + ('A'..'Z') + ('0'..'9') + '-' + '_'
 /** What a refusal says when it is not about the video: YouTube distrusts the connection or the guest. */
 private val distrust = Regex("\\bbot\\b|captcha|try again later|VPN/Proxy", RegexOption.IGNORE_CASE)
 
-private class HttpError(val code: Int) : IOException("YouTube Music returned HTTP $code") {
+private class HttpError(val code: Int) : IOException("YouTube returned HTTP $code") {
     val refused get() = code == 403 || code == 429
 }
 
-/** The cookies that sign the requests, once the sign-in has come back to YouTube Music. */
+/** The cookies that sign the requests, once the sign-in has come back to YouTube. */
 internal fun youtubeCookie(url: String, cookies: String?): String? {
     val uri = runCatching { URI(url) }.getOrNull() ?: return null
-    if (uri.scheme != "https" || uri.host != "music.youtube.com") return null
+    if (uri.scheme != "https" || uri.host != "www.youtube.com") return null
     return cookies?.takeIf { cookiePattern.matches(it) && signingCookie(it) != null }
 }
 
@@ -113,7 +105,7 @@ internal fun youtubeSignature(cookies: String, seconds: Long): String {
 }
 
 /**
- * The unofficial API of the YouTube Music website and of the YouTube apps; without a [cookie] it serves a guest.
+ * The unofficial API of the YouTube website and of the YouTube apps; without a [cookie] it serves a guest.
  * Calls block, so they run on an IO thread. [connect] lets the tests answer instead of YouTube.
  */
 internal class YouTubeMusicClient(
@@ -134,74 +126,54 @@ internal class YouTubeMusicClient(
 
     fun playlists(): List<Playlist> {
         val all = LinkedHashMap<String, Playlist>()
-        var body = JSONObject().put("browseId", "FEmusic_liked_playlists")
+        var body = JSONObject().put("browseId", "FEplaylists")
         while (true) {
             val answer = call("browse", body, signedIn())
             val known = all.size
             parseYouTubePlaylists(answer).associateByTo(all) { it.id }
-            val grid = (find<JSONObject>(answer, "gridRenderer") + find<JSONObject>(answer, "gridContinuation")).firstOrNull()
-            val next = nextPage(grid, grid?.optJSONArray("items").objects())
-            // YouTube lists the likes and the podcast episodes kept for later as playlists, too.
-            if (next == null || all.size == known) return all.values.filter { it.id != "LM" && it.id != "SE" }
+            val next = ordinaryContinuation(answer)
+            if (next == null || all.size == known) return all.values.filter { it.id != "LL" && it.id != "WL" }
             body = JSONObject().put("continuation", next)
         }
     }
 
-    /** The account stays out of it: signed in, YouTube Music may leave the original recordings out. */
+    /** The guest catalog is ordinary YouTube; only playable video rows are retained. */
     fun search(query: String, next: String?): YouTubePage {
-        val answer = if (next == null) call("search", JSONObject().put("query", query).put("params", SONGS)) else {
-            if (!tokenPattern.matches(next)) throw IOException("Invalid YouTube Music page")
-            call("search", JSONObject(), more = "&ctoken=$next&continuation=$next")
-        }
-        return parseYouTubeList(answer, "musicShelf").also { if (next == null && it.rows.isEmpty()) checkCountry() }
+        if (next != null && !tokenPattern.matches(next)) throw IOException("Invalid YouTube page")
+        val body = if (next == null) JSONObject().put("query", query).put("params", "EgIQAQ==")
+            else JSONObject().put("continuation", next)
+        return parseOrdinaryVideos(call("search", body)).also { if (next == null && it.rows.isEmpty()) checkCountry() }
     }
 
     fun playlist(id: String, next: String?): YouTubePage {
         if (!playlistId.matches(id)) throw IOException("Invalid YouTube playlist id")
-        return playlist(id, next, if (id == "LM") signedIn() else cookie)
+        return playlist(id, next, if (id == "LL") signedIn() else cookie)
     }
 
     private fun playlist(id: String, next: String?, account: String?): YouTubePage {
         val body = if (next == null) JSONObject().put("browseId", "VL$id") else JSONObject().put("continuation", next)
-        return parseYouTubeList(call("browse", body, account), "musicPlaylistShelf")
+        return parseOrdinaryVideos(call("browse", body, account))
     }
 
-    /** The hundred top videos of Russia, or of the world where YouTube has no Russian chart. */
+    /** Public ordinary-YouTube music discovery; not the unavailable Music charts. */
     fun chart(): YouTubePage {
-        val list = sequenceOf("RU", "ZZ").firstNotNullOfOrNull { country ->
-            val form = JSONObject().put("selectedValues", JSONArray().put(country))
-            val lists = parseYouTubePlaylists(call("browse", JSONObject().put("browseId", "FEmusic_charts").put("formData", form)))
-            lists.firstOrNull { "100" in it.title } ?: lists.firstOrNull()
-        }
-        val rows = list?.let { playlist(it.id, null, account = null).rows }.orEmpty()
-        if (rows.isEmpty()) {
-            checkCountry()
-            throw IOException("YouTube Music has no chart")
-        }
-        return YouTubePage(rows)
+        val page = search("music", null)
+        if (page.rows.isEmpty()) throw IOException("YouTube music discovery is unavailable")
+        return page
     }
 
-    /** An endless queue: the mix YouTube makes for the account, or for a guest the radio of a random track of the chart. */
     fun mix(next: String?): YouTubePage {
         if (next?.startsWith(RADIO) == true) return radio(next.removePrefix(RADIO))
         if (next != null) return queue(JSONObject().put("continuation", next))
-        if (cookie != null) try {
-            val mixes = parseYouTubePlaylists(call("browse", JSONObject().put("browseId", "FEmusic_mixed_for_you"), cookie))
-            val own = mixes.firstOrNull { mix -> listOf("supermix", "супермикс").any { mix.title.contains(it, ignoreCase = true) } }
-                ?: mixes.firstOrNull()
-            val page = own?.let { queue(JSONObject().put("playlistId", it.id)) }
-            if (page != null && page.rows.isNotEmpty()) return page
-        } catch (_: HttpError) {
-            // An account without mixes of its own gets the radio, too.
-        }
-        return radio(chart().rows.random().serviceId)
+        val page = chart()
+        return radio(page.rows.random().serviceId)
     }
 
     private fun radio(id: String): YouTubePage =
-        queue(JSONObject().put("videoId", checked(id)).put("playlistId", RADIO + id).put("params", "wAEB"))
+        queue(JSONObject().put("videoId", checked(id)).put("playlistId", RADIO + id))
 
     private fun queue(body: JSONObject): YouTubePage {
-        body.put("enablePersistentPlaylistPanel", true).put("isAudioOnly", true).put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        body.put("enablePersistentPlaylistPanel", true)
         val page = parseYouTubeQueue(call("next", body, cookie))
         // Where YouTube ends a mix, the radio of its last track goes on.
         return YouTubePage(page.rows, page.next ?: page.rows.lastOrNull()?.let { RADIO + it.serviceId })
@@ -211,19 +183,8 @@ internal class YouTubeMusicClient(
         call(if (add) "like/like" else "like/removelike", JSONObject().put("target", JSONObject().put("videoId", checked(id))), signedIn())
     }
 
-    /** The words of a track, with the times of the lines when YouTube has them. */
-    fun lyrics(id: String): Lyrics? {
-        // They are a tab of the player, which cannot be opened when there are none.
-        val page = find<JSONObject>(call("next", JSONObject().put("videoId", checked(id))), "tabRenderer")
-            .filterNot { it.optBoolean("unselectable") }.flatMap { find<String>(it.opt("endpoint"), "browseId") }
-            .firstOrNull { it.startsWith("MPLY") } ?: return null
-        val timed = try {
-            parseYouTubeLyrics(ask(lyricsApp, "browse", JSONObject().put("browseId", page)))
-        } catch (_: HttpError) {
-            null
-        }
-        return timed ?: parseYouTubeLyrics(call("browse", JSONObject().put("browseId", page)))
-    }
+    /** Ordinary YouTube has no Music lyrics API. */
+    fun lyrics(id: String): Lyrics? { checked(id); return null }
 
     /** A link to the audio. The account stays out of it: the apps that get plain links have no sign-in. */
     fun stream(id: String): VkStream {
@@ -256,9 +217,9 @@ internal class YouTubeMusicClient(
         // A distrusted guest gets only about the first megabyte, then HTTP 403. A byte from behind it tells before the track starts.
         val end = (format.optString("contentLength").toLongOrNull() ?: Long.MAX_VALUE) - 1
         val probe = end.coerceIn(0, 1_100_000)
-        val code = request(link, mapOf("User-Agent" to app.agent, "Accept-Encoding" to "identity", "Range" to "bytes=$probe-$probe")) {
+        val code = try { request(link, mapOf("User-Agent" to app.agent, "Accept-Encoding" to "identity", "Range" to "bytes=$probe-$probe")) {
             it.responseCode
-        }
+        } } catch (_: IOException) { throw ServiceRefusal(REFUSED) }
         // 416 means the file ends before that byte.
         if (code >= 400 && code != 416) throw ServiceRefusal(REFUSED)
         val itag = format.optInt("itag")
@@ -268,7 +229,7 @@ internal class YouTubeMusicClient(
 
     private fun signedIn(): String = cookie ?: throw ServiceLoginRequired(MusicService.YOUTUBE)
 
-    /** Where YouTube Music is closed, its lists come empty; only its page says why. */
+    /** Where YouTube is closed, its lists come empty; only its page says why. */
     private fun checkCountry() {
         val page = request(URI("$SITE/"), mapOf("User-Agent" to BROWSER, "Accept-Language" to "en", "Cookie" to CONSENT)) {
             if (it.responseCode == 200) it.read(16_384) else ""
@@ -292,8 +253,10 @@ internal class YouTubeMusicClient(
         val known = if (account != null) accountVisitor else if (path == VISITOR) null else visitor ?: newVisitor().also { visitor = it }
         if (known != null) headers["X-Goog-Visitor-Id"] = known
         // The website is rebuilt almost daily and named after the day.
-        val version = "1.${LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE)}.01.00"
-        val client = JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", version).put("hl", "ru")
+        val version = "2.${LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE)}.00.00"
+        val client = JSONObject().put("clientName", "WEB").put("clientVersion", version).put("hl", "ru")
+        headers["X-YouTube-Client-Name"] = "1"
+        headers["X-YouTube-Client-Version"] = version
         val answer = try {
             post("$SITE/youtubei/v1/$path?prettyPrint=false$more", headers, client, body)
         } catch (error: HttpError) {
@@ -334,7 +297,7 @@ internal class YouTubeMusicClient(
         return try {
             JSONObject(answer)
         } catch (error: JSONException) {
-            throw IOException("Unreadable YouTube Music response", error)
+            throw IOException("Unreadable YouTube response", error)
         }
     }
 
@@ -417,6 +380,38 @@ private fun track(id: String?, index: Int, title: String, artist: String, length
         cover = cover(picture), durationMs = duration)
 }
 
+/** Ordinary YouTube search and playlist rows, in response order. */
+internal fun parseOrdinaryVideos(answer: JSONObject): YouTubePage {
+    val items = mutableListOf<JSONObject>()
+    fun visit(node: Any?) {
+        when (node) {
+            is JSONObject -> for (key in node.keys()) {
+                val value = node.opt(key)
+                if (key in setOf("videoRenderer", "playlistVideoRenderer", "gridVideoRenderer", "compactVideoRenderer") && value is JSONObject)
+                    items += value
+                else visit(value)
+            }
+            is JSONArray -> for (i in 0 until node.length()) visit(node.opt(i))
+        }
+    }
+    visit(answer)
+    val rows = items.mapIndexedNotNull { index, item ->
+        if (item.has("unplayableText") || item.optBoolean("isPlayable", true).not()) return@mapIndexedNotNull null
+        val length = text(item.optJSONObject("lengthText"))
+        // Live and upcoming videos are not seekable audio downloads.
+        if (length.isEmpty() || !clock.matches(length)) return@mapIndexedNotNull null
+        val owner = sequenceOf("ownerText", "longBylineText", "shortBylineText").map { text(item.optJSONObject(it)) }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        track(item.optString("videoId"), index, text(item.optJSONObject("title")), owner, length, item.optJSONObject("thumbnail"))
+    }
+    return YouTubePage(rows.distinctBy { it.key }, ordinaryContinuation(answer))
+}
+
+private fun ordinaryContinuation(answer: JSONObject): String? =
+    (find<JSONObject>(answer, "continuationItemRenderer").asSequence()
+        .flatMap { find<JSONObject>(it, "continuationCommand").asSequence() }
+        .map { it.optString("token") }.firstOrNull { tokenPattern.matches(it) }
+        ?: find<String>(answer, "continuation").firstOrNull(tokenPattern::matches))
+
 internal fun parseYouTubeTrack(json: JSONObject?, index: Int): MusicRow? {
     // Withdrawn tracks stay in playlists greyed out.
     if (json == null || json.optString("musicItemRendererDisplayPolicy").endsWith("GREY_OUT")) return null
@@ -463,8 +458,19 @@ private fun nextPage(list: JSONObject?, items: List<JSONObject>): String? {
 }
 
 /** The tiles that open a playlist: of the library, of the mixes or of the charts. */
-internal fun parseYouTubePlaylists(answer: JSONObject): List<Playlist> =
-    find<JSONObject>(answer, "musicTwoRowItemRenderer").mapNotNull { tile ->
+internal fun parseYouTubePlaylists(answer: JSONObject): List<Playlist> {
+    val ordinary = (find<JSONObject>(answer, "playlistRenderer") + find<JSONObject>(answer, "gridPlaylistRenderer")).mapNotNull { item ->
+        val id = item.optString("playlistId").takeIf(playlistId::matches) ?: return@mapNotNull null
+        val title = text(item.optJSONObject("title")).takeIf(String::isNotEmpty) ?: return@mapNotNull null
+        Playlist(id, title.take(200), item.optString("videoCount").toIntOrNull(), cover(item.optJSONObject("thumbnail")))
+    } + find<JSONObject>(answer, "lockupViewModel").mapNotNull { item ->
+        if (item.optString("contentType") != "LOCKUP_CONTENT_TYPE_PLAYLIST") return@mapNotNull null
+        val id = item.optString("contentId").takeIf(playlistId::matches) ?: return@mapNotNull null
+        val title = find<JSONObject>(item.opt("metadata"), "title").firstOrNull()?.let { it.optString("content").ifEmpty { text(it) } }.orEmpty()
+        if (title.isEmpty()) null else Playlist(id, title.take(200), null, cover(item.optJSONObject("contentImage")))
+    }
+    if (ordinary.isNotEmpty()) return ordinary.distinctBy { it.id }
+    return find<JSONObject>(answer, "musicTwoRowItemRenderer").mapNotNull { tile ->
         val id = find<String>(tile.opt("title"), "browseId").firstOrNull { it.startsWith("VL") }?.removePrefix("VL")
             ?.takeIf(playlistId::matches)
         val title = text(tile.optJSONObject("title"))
@@ -474,6 +480,8 @@ internal fun parseYouTubePlaylists(answer: JSONObject): List<Playlist> =
         if (id == null || title.isEmpty()) null
         else Playlist(id, title.take(200), count, cover(tile.optJSONObject("thumbnailRenderer")))
     }
+
+}
 
 internal fun parseYouTubeLyrics(answer: JSONObject): Lyrics? {
     var time = 0L

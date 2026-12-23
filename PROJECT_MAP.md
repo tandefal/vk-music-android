@@ -61,3 +61,11 @@
 | Проверки, сборка APK и релизы | [Проверка и выпуск](docs/IMPLEMENTATION_PLAN.md#проверка-и-выпуск) |
 
 Отладочный APK собирается в `app/build/outputs/apk/debug/app-debug.apk` с пакетом `local.vkprototype.debug` и именем «MusicHub (тест)». Если есть неотслеживаемый `app/debug.keystore`, Gradle подписывает им отладочную сборку, и новая ставится поверх прошлой. Выпуск называется «MusicHub», файл выпуска по-прежнему `vk-music.apk`.
+
+## Дополнение 0.6.2
+
+- app/src/main/java/local/vkprototype/ytmusic/YouTubeMusicClient.kt: обычный YouTube, парсеры видео/плейлистов, гостевой player.
+- app/src/main/java/local/vkprototype/ytmusic/HydraTransport.kt: изолированный транспорт и Media3 upstream для YouTube.
+- native-hydra/: Go исходники, зафиксированные зависимости, TLS/host тесты и инструкция сборки; ARM64 бинарник в app/src/main/jniLibs/arm64-v8a/.
+- app/src/androidTest/java/local/vkprototype/HydraInstrumentation.kt: тест реального API, Media3 и загрузки лицензированного образца.
+- docs/HYDRA_TEST.md: фактические результаты устройства.

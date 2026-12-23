@@ -144,7 +144,7 @@ internal fun SettingsScreen(
                     AppIcons.MusicNote,
                     module.service.title,
                     when (module.service) {
-                        MusicService.YOUTUBE -> "Поиск, чарт, микс, «Мне нравится» и плейлисты рядом с VK. В России нужен VPN"
+                        MusicService.YOUTUBE -> "Обычный YouTube: поиск, подборки и плейлисты. Для аудио используется HYDRA без VPN."
                         else -> "Поиск, Моя волна, «Мне нравится» и плейлисты рядом с VK"
                     },
                     Modifier.toggleable(module.enabled, role = Role.Switch, onValueChange = module.onEnabled),

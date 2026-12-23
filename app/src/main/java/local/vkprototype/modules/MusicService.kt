@@ -12,10 +12,10 @@ internal enum class MusicService(
 ) {
     VK("VK", "VK", "VK Микс", ""),
     YANDEX("Яндекс Музыка", "Яндекс", "Моя волна", "ym:", "Яндекс Музыку", "Яндекс Музыки"),
-    YOUTUBE("YouTube Music", "YouTube", "YouTube Микс", "yt:");
+    YOUTUBE("YouTube", "YouTube", "YouTube Микс", "yt:");
 
     /** What to check when the service does not answer. */
-    val unreachable: String get() = if (this == YOUTUBE) "Проверьте интернет и VPN: в России YouTube открывается только через VPN"
+    val unreachable: String get() = if (this == YOUTUBE) "Проверьте интернет: YouTube не ответил через HYDRA"
         else "Проверьте подключение к интернету"
 }
 

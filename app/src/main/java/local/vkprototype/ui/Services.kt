@@ -131,7 +131,7 @@ private class SignInPages(val start: String, val credential: (url: String, cooki
 private fun signInPages(service: MusicService): SignInPages? = when (service) {
     MusicService.VK -> null
     MusicService.YANDEX -> SignInPages(YANDEX_LOGIN_URL) { url, _ -> yandexToken(url) }
-    MusicService.YOUTUBE -> SignInPages(YOUTUBE_LOGIN_URL) { url, cookies -> youtubeCookie(url, cookies.getCookie("https://music.youtube.com")) }
+    MusicService.YOUTUBE -> SignInPages(YOUTUBE_LOGIN_URL) { url, cookies -> youtubeCookie(url, cookies.getCookie("https://www.youtube.com")) }
 }
 
 /** The cookies of the sign-in pages, or null in an old WebView, which keeps them together with VK's. */

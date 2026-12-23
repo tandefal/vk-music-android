@@ -179,16 +179,16 @@ class YouTubeMusicTest {
         assertFalse(refusal(player("", details = ""","isLive":true""")))
     }
 
-    @Test fun takesCookiesOnlyFromYouTubeMusic() {
-        assertEquals(COOKIES, youtubeCookie("https://music.youtube.com/", COOKIES))
-        assertEquals("a=b; __Secure-3PAPISID=x", youtubeCookie("https://music.youtube.com/?cbrd=1", "a=b; __Secure-3PAPISID=x"))
-        assertNull(youtubeCookie("https://accounts.google.com/ServiceLogin?continue=https://music.youtube.com/", COOKIES))
-        assertNull(youtubeCookie("https://music.youtube.com.evil.example/", COOKIES))
-        assertNull(youtubeCookie("http://music.youtube.com/", COOKIES))
-        assertNull(youtubeCookie("https://music.youtube.com/", "SOCS=CAI; SAPISID="))
-        assertNull(youtubeCookie("https://music.youtube.com/", "$COOKIES\r\nX: y"))
-        assertNull(youtubeCookie("https://music.youtube.com/", null))
-        assertEquals("SAPISIDHASH 1700000000_e01d02cf367d3d97a8bb84d4164d4f89ec596c0a", youtubeSignature(COOKIES, 1_700_000_000))
+    @Test fun takesCookiesOnlyFromYouTube() {
+        assertEquals(COOKIES, youtubeCookie("https://www.youtube.com/", COOKIES))
+        assertEquals("a=b; __Secure-3PAPISID=x", youtubeCookie("https://www.youtube.com/?cbrd=1", "a=b; __Secure-3PAPISID=x"))
+        assertNull(youtubeCookie("https://accounts.google.com/ServiceLogin?continue=https://www.youtube.com/", COOKIES))
+        assertNull(youtubeCookie("https://www.youtube.com.evil.example/", COOKIES))
+        assertNull(youtubeCookie("http://www.youtube.com/", COOKIES))
+        assertNull(youtubeCookie("https://www.youtube.com/", "SOCS=CAI; SAPISID="))
+        assertNull(youtubeCookie("https://www.youtube.com/", "$COOKIES\r\nX: y"))
+        assertNull(youtubeCookie("https://www.youtube.com/", null))
+        assertEquals("SAPISIDHASH 1700000000_5fd5d7d359feeca62c40f4787443c839988983b5", youtubeSignature(COOKIES, 1_700_000_000))
     }
 
     /** A connection that hands the request over and answers from memory. */
@@ -217,10 +217,11 @@ class YouTubeMusicTest {
         }.also(requests::add)
     }
 
+    private fun ordinaryFound() = """{"contents":[{"videoRenderer":{"videoId":"7p2hYjsNIg8","title":{"simpleText":"Song"},"ownerText":{"simpleText":"Artist"},"lengthText":{"simpleText":"3:15"}}},{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"Eq0D%3D%3D"}}}}]}"""
     @Test fun refusedGuestComesBackAsNextApp() {
         val stream = youtube { request ->
             when (request.url.host) {
-                "music.youtube.com" -> 200 to player(format(140, "audio/mp4", "&cut"))
+                "www.youtube.com" -> 200 to player(format(140, "audio/mp4", "&cut"))
                 "youtubei.googleapis.com" -> 200 to player(format(140, "audio/mp4", "&whole"))
                 else -> (if ("&cut" in request.address) 403 else 206) to ""
             }
@@ -264,7 +265,7 @@ class YouTubeMusicTest {
         val client = youtube(COOKIES) { request ->
             when {
                 "/player" in request.address -> 200 to player(format(140, "audio/mp4"))
-                "/search" in request.address -> 200 to found(foundSong)
+                "/search" in request.address -> 200 to ordinaryFound()
                 else -> 206 to ""
             }
         }
@@ -290,10 +291,10 @@ class YouTubeMusicTest {
             {"activeAccountHeaderRenderer":{"accountName":{"runs":[{"text":"Имя"}]}}}}}}}]}"""
         assertEquals("Имя", youtube(COOKIES) { 200 to name }.account())
         assertThrows(ServiceLoginRequired::class.java) { youtube(COOKIES) { 200 to guest }.account() }
-        assertThrows(ServiceLoginRequired::class.java) { youtube(COOKIES) { 401 to "" }.playlist("LM", null) }
+        assertThrows(ServiceLoginRequired::class.java) { youtube(COOKIES) { 401 to "" }.playlist("LL", null) }
         requests.clear()
         assertThrows(ServiceLoginRequired::class.java) { youtube { 200 to "{}" }.playlists() }
-        assertThrows(ServiceLoginRequired::class.java) { youtube { 200 to "{}" }.playlist("LM", null) }
+        assertThrows(ServiceLoginRequired::class.java) { youtube { 200 to "{}" }.playlist("LL", null) }
         assertEquals(0, requests.size)
         // A guest request that fails must not sign the account out.
         assertFalse(assertThrows(IOException::class.java) { youtube(COOKIES) { 401 to "" }.search("aespa", null) } is ServiceLoginRequired)
@@ -301,87 +302,91 @@ class YouTubeMusicTest {
 
     @Test fun tellsClosedCountryFromEmptySearch() {
         fun search(page: String) = youtube { 200 to if ("/youtubei/" in it.address) "{}" else page }.search("aespa", null)
-        assertEquals("YouTube Music не работает в стране вашего подключения. Выберите в VPN другую",
+        assertEquals("YouTube недоступен в текущем регионе",
             assertThrows(ServiceRefusal::class.java) { search(CLOSED_PAGE) }.message)
         assertEquals(0, search("<title>YouTube Music</title>").rows.size)
     }
 
     @Test fun refusedGuestIsReplacedForTheNextSearch() {
-        val client = youtube { if (requested("/search").size == 1) 403 to "" else 200 to found(foundSong) }
+        val client = youtube { if (requested("/search").size == 1) 403 to "" else 200 to ordinaryFound() }
         assertThrows(ServiceRefusal::class.java) { client.search("aespa", null) }
         assertEquals(1, client.search("aespa", null).rows.size)
         assertEquals(listOf("guest1", "guest2"), requested("/search").map { it.getRequestProperty("X-Goog-Visitor-Id") })
     }
 
     @Test fun refusedAppLeavesTheGuestOfTheListsAlone() {
-        val client = youtube { if ("/search" in it.address) 200 to found(foundSong) else 403 to "" }
+        val client = youtube { if ("/search" in it.address) 200 to ordinaryFound() else 403 to "" }
         client.search("aespa", null)
         assertThrows(ServiceRefusal::class.java) { client.stream(ID) }
         client.search("aespa", "Eq0D%3D%3D")
         assertEquals(listOf("guest1", "guest1"), requested("/search").map { it.getRequestProperty("X-Goog-Visitor-Id") })
     }
 
-    @Test fun nextPageOfSearchGoesInTheAddress() {
-        val client = youtube { 200 to found(foundSong) }
-        client.search("aespa", "Eq0D%3D%3D")
-        assertTrue(requested("/search").single().address.endsWith("&ctoken=Eq0D%3D%3D&continuation=Eq0D%3D%3D"))
+    @Test fun ordinarySearchAndPagination() {
+        val client = youtube { 200 to ordinaryFound() }
+        val first = client.search("aespa", null)
+        assertEquals(listOf("yt:7p2hYjsNIg8"), first.rows.map { it.key })
+        assertEquals("Eq0D%3D%3D", first.next)
+        assertEquals("www.youtube.com", requested("/search").single().url.host)
+        assertEquals("WEB", requested("/search").single().sent.getJSONObject("context").getJSONObject("client").getString("clientName"))
+        client.search("aespa", first.next)
+        assertEquals("Eq0D%3D%3D", requested("/search").last().sent.getString("continuation"))
         assertThrows(IOException::class.java) { client.search("aespa", "x&key=y") }
     }
 
-    @Test fun guestMixIsRadioOfChartTrack() {
+    @Test fun ordinaryPlaylistSkipsUnavailableAndLive() {
+        val answer = JSONObject("""{"contents":[{"playlistVideoRenderer":{"videoId":"7p2hYjsNIg8","title":{"simpleText":"Song"},"lengthText":{"simpleText":"3:15"}}},
+            {"playlistVideoRenderer":{"videoId":"u1uvv_yKhH8","isPlayable":false,"title":{"simpleText":"Removed"},"lengthText":{"simpleText":"3:15"}}},
+            {"videoRenderer":{"videoId":"aQvGIIdgFDM","title":{"simpleText":"Live"}}}]}""")
+        assertEquals(listOf("yt:7p2hYjsNIg8"), parseOrdinaryVideos(answer).rows.map { it.key })
+    }
+
+    @Test fun ordinaryGuestMixUsesVideoRadio() {
         val client = youtube { request ->
-            val body = request.sent
-            200 to when {
-                "/next" in request.address -> queue(queued("u1uvv_yKhH8", "Fine"))
-                body.optString("browseId") != "FEmusic_charts" -> playlist(chartSong())
-                body.getJSONObject("formData").getJSONArray("selectedValues").getString(0) == "RU" -> "{}"
-                else -> """{"contents":[${tile("VLPLdaily", "Daily Top Music Videos", "")},${tile("VLPLtop", "Top 100 Music Videos", "")}]}"""
-            }
+            200 to if ("/next" in request.address) queue(queued("u1uvv_yKhH8", "Fine")) else ordinaryFound()
         }
         val page = client.mix(null)
         assertEquals(listOf("yt:u1uvv_yKhH8"), page.rows.map { it.key })
-        assertEquals("VLPLtop", requested("/browse").last().sent.getString("browseId"))
-        assertEquals("RDAMVM7p2hYjsNIg8", requested("/next").single().sent.getString("playlistId"))
+        assertEquals("RD7p2hYjsNIg8", requested("/next").single().sent.getString("playlistId"))
         client.mix(page.next)
         assertEquals("CAES%3D", requested("/next").last().sent.getString("continuation"))
     }
 
-    @Test fun accountMixIsItsSupermix() {
-        val mixes = """{"contents":[${tile("VLRDTMAK5uy_one", "Мой микс 1", "")},${tile("VLRDTMAK5uy_all", "Мой супермикс", "")}]}"""
-        val client = youtube(COOKIES) { 200 to if ("/next" in it.address) queue(queued("u1uvv_yKhH8", "Fine"), next = "") else mixes }
+    @Test fun ordinarySignedInMixUsesAccountOnlyForQueue() {
+        val client = youtube(COOKIES) { request ->
+            200 to if ("/next" in request.address) queue(queued("u1uvv_yKhH8", "Fine"), next = "") else ordinaryFound()
+        }
         val page = client.mix(null)
-        assertEquals("RDTMAK5uy_all", requested("/next").single().sent.getString("playlistId"))
         assertEquals(COOKIES, requested("/next").single().getRequestProperty("Cookie"))
-        // YouTube ends the mix here, so the radio of the last track takes over.
+        assertNull(requested("/search").single().getRequestProperty("Authorization"))
         client.mix(page.next)
-        assertEquals("u1uvv_yKhH8", requested("/next").last().sent.getString("videoId"))
-        assertEquals("RDAMVMu1uvv_yKhH8", requested("/next").last().sent.getString("playlistId"))
+        assertEquals("RDu1uvv_yKhH8", requested("/next").last().sent.getString("playlistId"))
     }
 
-    @Test fun readsLibraryPageByPage() {
-        fun grid(name: String, tiles: String, next: String) = """{"$name":{"items":[$tiles],"continuations":[$next]}}"""
+    @Test fun readsOrdinaryLibraryPageByPage() {
+        fun tile(id: String) = """{"gridPlaylistRenderer":{"playlistId":"$id","title":{"simpleText":"$id"}}}"""
         val client = youtube(COOKIES) { request ->
-            200 to if (request.sent.has("browseId")) grid("gridRenderer", tile("VLLM", "Liked Music", "") + "," + tile("VLPLone", "One", ""),
-                """{"nextContinuationData":{"continuation":"4qmF"}}""").dropLast(1) + ""","responseContext":{"visitorData":"browser"}}"""
-            else grid("gridContinuation", tile("VLPLtwo", "Two", ""), "")
+            200 to if (request.sent.has("browseId")) """{"contents":[${tile("LL")},${tile("PLone")},{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"4qmF"}}}}],"responseContext":{"visitorData":"browser"}}"""
+            else """{"contents":[${tile("PLtwo")}]}"""
         }
         assertEquals(listOf("PLone", "PLtwo"), client.playlists().map { it.id })
-        // All pages of a list go to the visitor who got the first one.
+        assertEquals("FEplaylists", requested("/browse").first().sent.getString("browseId"))
         assertEquals(listOf(null, "browser"), requested("/browse").map { it.getRequestProperty("X-Goog-Visitor-Id") })
     }
 
-    @Test fun lyricsFallBackToTheWebsite() {
-        val tabs = JSONObject().put("tabs", JSONArray("""[{"tabRenderer":{"title":"Up next"}},
-            {"tabRenderer":{"title":"Lyrics","endpoint":{"browseEndpoint":{"browseId":"MPLYt_Yqp7NyUFXMt-1"}}}}]"""))
-        val words = """{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"First line"}]}}}"""
-        fun lyrics(player: String) = youtube { request ->
-            when {
-                "/next" in request.address -> 200 to player
-                request.url.host == "www.youtube.com" -> 403 to ""
-                else -> 200 to words
-            }
-        }.lyrics(ID)
-        assertEquals(Lyrics(listOf(Lyrics.Line("First line"))), lyrics(tabs.toString()))
-        assertNull(lyrics(tabs.toString().replace("\"title\":\"Lyrics\"", "\"unselectable\":true")))
+    @Test fun ordinaryYouTubeDoesNotRequestMusicLyrics() {
+        val client = youtube { error("No request expected") }
+        assertNull(client.lyrics(ID))
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun transportHostIsolation() {
+        assertTrue(HydraTransport.allowed(URI("https://www.youtube.com/youtubei/v1/search")))
+        assertTrue(HydraTransport.isMedia(URI("https://rr1.googlevideo.com/videoplayback")))
+        assertFalse(HydraTransport.allowed(URI("https://music.youtube.com/")))
+        assertFalse(HydraTransport.allowed(URI("https://www.youtube.com.evil.example/")))
+        assertFalse(HydraTransport.allowed(URI("https://vk.com/")))
+        assertFalse(HydraTransport.allowed(URI("https://music.yandex.ru/")))
+        assertFalse(HydraTransport.allowed(URI("http://www.youtube.com/")))
     }
 }

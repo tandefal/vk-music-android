@@ -15,8 +15,9 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "0.6.1"
+        versionCode = 22
+        versionName = "0.6.2"
+        testInstrumentationRunner = "local.vkprototype.HydraInstrumentation"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }
 
@@ -34,6 +35,7 @@ android {
         }
     }
 
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libhydra_transport.so" } }
     buildFeatures {
         compose = true
         buildConfig = true

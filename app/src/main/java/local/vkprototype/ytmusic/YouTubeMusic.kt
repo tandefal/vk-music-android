@@ -15,12 +15,12 @@ import local.vkprototype.vkweb.VkCursor
 import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.VkStream
 
-/** The id of the playlist YouTube Music keeps the likes in. */
-private const val LIKES = "LM"
+/** The id of the playlist YouTube keeps the likes in. */
+private const val LIKES = "LL"
 
-/** YouTube Music. Guests search, listen to the chart and to a mix; an account adds its likes, playlists and a mix of its own. */
+/** YouTube. Guests search, listen to the chart and to a mix; an account adds its likes, playlists and a mix of its own. */
 internal class YouTubeMusic(context: Context, scope: CoroutineScope) :
-    MusicModule<YouTubeMusicClient>(context, scope, MusicService.YOUTUBE, youtubeCookieKey, ::YouTubeMusicClient) {
+    MusicModule<YouTubeMusicClient>(context, scope, MusicService.YOUTUBE, youtubeCookieKey, { cookie -> YouTubeMusicClient(cookie) { uri -> HydraTransport.connection(context, uri) } }) {
 
     override fun needsSignIn(source: MusicSource): Boolean = source == MusicSource.COLLECTION || source == MusicSource.PLAYLIST
 
@@ -60,7 +60,7 @@ internal class YouTubeMusic(context: Context, scope: CoroutineScope) :
         MusicSource.MIX -> api { it.mix(next) }
         MusicSource.CHART -> api { it.chart() }
         MusicSource.SEARCH -> api { it.search(key.query, next) }
-        // Playlists of YouTube Music are its collection with the playlist id.
+        // Playlists of YouTube are its collection with the playlist id.
         MusicSource.COLLECTION, MusicSource.PLAYLIST -> api { it.playlist(key.query.ifEmpty { LIKES }, next) }.also { page ->
             if (key.query.isEmpty()) liked = liked + page.rows.map { it.key }
         }

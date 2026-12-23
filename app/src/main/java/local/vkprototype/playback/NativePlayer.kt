@@ -31,6 +31,8 @@ import kotlinx.coroutines.withContext
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.VkManifest
 import local.vkprototype.vkweb.VkStream
+import local.vkprototype.ytmusic.HydraMediaSource
+import local.vkprototype.ytmusic.HydraTransport
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -419,7 +421,8 @@ internal fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDa
     CacheDataSource.Factory().setCache(StreamCache.get(context))
         .setUpstreamDataSourceFactory(http.setUserAgent(stream.userAgent).let { factory ->
             DataSource.Factory {
-                val source = AllowedHostSource(factory.createDataSource(), stream.hosts)
+                val upstream = if (HydraTransport.isMedia(stream.uri)) HydraMediaSource(context, stream.userAgent, stream.picture) else factory.createDataSource()
+                val source = AllowedHostSource(upstream, stream.hosts)
                 if (stream.partBytes == null) source else PartedSource(source, stream.partBytes)
             }
         })
