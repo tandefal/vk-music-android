@@ -72,6 +72,8 @@ import local.vkprototype.vkweb.downloadCover
 import local.vkprototype.vkweb.sameRecording
 import local.vkprototype.ymusic.YandexMusic
 import local.vkprototype.ytmusic.YouTubeMusic
+import local.vkprototype.ytmusic.YouTubeConnectionProgress
+import local.vkprototype.ytmusic.YouTubeConfigurationUnavailable
 import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -92,6 +94,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     var equalizer by mutableStateOf(EqualizerSettings())
         private set
     private var equalizerLoaded = false
+    var youtubeProgress by mutableStateOf<YouTubeConnectionProgress?>(null)
+        private set
     var online by mutableStateOf<OnlineTrack?>(null)
         private set
     val currentDownload: OfflineTrack? get() = player.track.takeIf { online == null }
@@ -409,6 +413,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         recoveries = 0
         player.stop()
         online = track
+        youtubeProgress = if (track.row.service == MusicService.YOUTUBE) YouTubeConnectionProgress() else null
+        val progress = youtubeProgress
         played += track.row.key
         removedIndex = null
         retrySaveAt = 0L
@@ -428,9 +434,9 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 if (saved != null) {
                     player.play(saved, coverUrl = track.row.cover, start = playWhenReady, startAt = startAt)
                 } else {
-                    val stream = prepared?.second ?: stream(track.row)
+                    val stream = prepared?.second ?: stream(track.row, progress)
                     ensureActive()
-                    player.stream(track.row, stream, playWhenReady, whole = autoDownload && track.source in keptLists, startAt = startAt)
+                    player.stream(track.row, stream, playWhenReady, whole = autoDownload && track.source in keptLists, startAt = startAt, progress = progress)
                 }
                 onResult(player.error == null)
             } catch (error: CancellationException) {
@@ -439,6 +445,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 ensureActive()
                 if (skipFailed(error)) return@launch
                 online = null
+                youtubeProgress = null
                 offlineNotice = failure(error, "Не удалось загрузить трек для воспроизведения", track.row.service).also(::reportError)
                 onResult(false)
             }
@@ -719,8 +726,10 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
 
     /** The player gave up on a stream or on the download [file]. */
     private fun playerFailed(file: OfflineTrack?) {
-        val skipped = skipFailed(null, file)
-        if (!skipped) online = null
+        val noConfiguration = player.error == YouTubeConfigurationUnavailable.MESSAGE
+        if (noConfiguration) offlineNotice = YouTubeConfigurationUnavailable.MESSAGE
+        val skipped = !noConfiguration && skipFailed(null, file)
+        if (!skipped) { online = null; youtubeProgress = null }
         if (file?.external != null) work.launch {
             if (library.has(file)) return@launch
             // The user has deleted it from their folder, so it can be saved again.
@@ -753,17 +762,21 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         if (recoveries >= RECOVERY_DELAYS.size) return false
         if (recoveries == 0) offlineNotice = "Связь прервалась, пробуем продолжить"
         val wait = RECOVERY_DELAYS[recoveries++]
+        val progress = youtubeProgress
         recovery = work.launch {
             delay(wait)
             try {
-                val source = stream(track.row)
+                val source = stream(track.row, progress)
                 // A pause pressed meanwhile stays: the player keeps its own play state.
-                if (online === track) player.restream(source)
+                if (online === track) player.restream(source, progress)
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 recovery = null
-                if (online === track && !streamLost()) player.fail()
+                if (online === track) {
+                    if (YouTubeConfigurationUnavailable.inChain(error)) player.fail(YouTubeConfigurationUnavailable.MESSAGE)
+                    else if (!streamLost()) player.fail()
+                }
             }
         }
         return true
@@ -811,8 +824,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         module(service)?.loadQueuePage(MusicListKey(source, query), cursor)
             ?: (session ?: throw IOException("VK session is closed")).loadQueuePage(MusicListKey.of(source, query), cursor)
 
-    private suspend fun stream(row: MusicRow): VkStream =
-        module(row.service)?.stream(row) ?: (session ?: throw IOException("VK session is closed")).stream(row)
+    private suspend fun stream(row: MusicRow, progress: YouTubeConnectionProgress? = null): VkStream =
+        if (row.service == MusicService.YOUTUBE && progress != null) youtube.stream(row, progress) else module(row.service)?.stream(row) ?: (session ?: throw IOException("VK session is closed")).stream(row)
 
     /** Copies what the stream has cached and downloads only the rest; returns the duration the file must have. */
     private suspend fun download(row: MusicRow, audio: File, cover: File): Long {
@@ -826,6 +839,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     }
 
     private fun failure(error: Exception, fallback: String, service: MusicService): String = when (error) {
+        is YouTubeConfigurationUnavailable -> YouTubeConfigurationUnavailable.MESSAGE
         is ServiceRefusal -> error.message ?: fallback
         is SaveFolderUnavailable -> "Папка для треков недоступна. Выберите её заново в настройках"
         // Where YouTube is blocked, it is the connection that needs the user, not the track.
@@ -846,6 +860,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         nextStreamKey = null
         player.stop()
         online = null
+        youtubeProgress = null
         onlineQueue = emptyList()
         collectionSnapshot = null
         removedIndex = null
@@ -1253,7 +1268,7 @@ internal fun <T> shuffleNext(items: List<T>, current: String?, played: MutableSe
 internal fun trackFault(error: Exception): Boolean = when (error) {
     is java.net.SocketException, is java.net.UnknownHostException, is java.io.InterruptedIOException,
     is java.io.EOFException, is javax.net.ssl.SSLException,
-    is VkApiError, is ServiceRefusal -> false
+    is VkApiError, is ServiceRefusal, is YouTubeConfigurationUnavailable -> false
     else -> true
 }
 

@@ -1,4 +1,4 @@
-﻿package local.vkprototype.ui
+package local.vkprototype.ui
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -646,6 +646,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         }
     }
 
+    val youtubeAttempt = owner?.youtubeProgress?.attempt?.value?.takeUnless { nativePlayer?.isPlaying == true }
     val message = notice ?: owner?.offlineNotice ?: nativePlayer?.error
     LaunchedEffect(message) {
         if (message == null) {
@@ -1250,6 +1251,15 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 ) {
                     // The glass blurs only the lists, so over the full player or a login page a notice is a card.
                     val overLists = !showPlayer && !showLogin && moduleLogin == null
+                    if (youtubeAttempt != null) {
+                        BottomCard(screenHaze.takeIf { overLists }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+                            Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Text(youtubeAttempt, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
                     NoticeBanner(message?.takeIf { it !in dismissed }, screenHaze.takeIf { overLists }) {
                         dismissed += it
                         if (notice == it) notice = null

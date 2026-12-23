@@ -1,0 +1,35 @@
+12-23 17:40:45.809 20493 20760 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=310024
+12-23 17:42:18.632 21998 22129 I YouTubeSmoke: FOREGROUND_NETWORK=true
+12-23 17:42:19.443 21998 22129 I YouTubeSmoke: CONFIG_UPDATE count=37
+12-23 17:42:20.040 21998 22129 I YouTubeTransport: YouTube API ByeDPI 3593c57b2d6f20a2 HTTP 200 attempts=1 bytes=774
+12-23 17:42:21.418 21998 22129 I YouTubeTransport: YouTube API ByeDPI 3593c57b2d6f20a2 HTTP 200 attempts=1 bytes=298712
+12-23 17:42:21.578 21998 22129 I YouTubeSmoke: SEARCH rows=20
+12-23 17:42:21.931 21998 22129 I YouTubeTransport: YouTube API ByeDPI 3593c57b2d6f20a2 HTTP 200 attempts=1 bytes=774
+12-23 17:42:22.615 21998 22129 I YouTubeTransport: YouTube API ByeDPI 3593c57b2d6f20a2 HTTP 200 attempts=1 bytes=59611
+12-23 17:42:22.835 21998 22129 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=65536
+12-23 17:42:22.936 21998 22129 I YouTubeSmoke: STREAM_RESOLVED duration=634624
+12-23 17:42:23.101 21998 22340 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=262144
+12-23 17:42:23.480 21998 22340 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:23.752 21998 22340 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:25.585 21998 22129 I YouTubeSmoke: PLAYING position_ms=2004
+12-23 17:42:25.897 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:26.162 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:26.430 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:26.702 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:27.034 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:27.299 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:27.578 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:27.846 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:28.112 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:28.464 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:28.748 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:29.014 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:29.269 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:30.557 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:30.833 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:31.059 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:31.328 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:31.593 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:32.181 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=524288
+12-23 17:42:32.403 21998 22150 I YouTubeTransport: YouTube media ByeDPI 3593c57b2d6f20a2 HTTP 206 attempts=1 bytes=310024
+12-23 17:42:32.516 21998 22129 I YouTubeSmoke: DOWNLOAD bytes=10271496

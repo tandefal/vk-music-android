@@ -250,6 +250,32 @@ class YouTubeMusicTest {
         assertEquals("yt:$ID:18", stream.cacheKey)
     }
 
+    @Test fun exhaustedConfigurationsAreNotMistakenForServerRefusal() {
+        val client = youtube { request ->
+            if ("/videoplayback" in request.address) throw YouTubeConfigurationUnavailable()
+            else 200 to player(format(140, "audio/mp4"))
+        }
+        val error = assertThrows(YouTubeConfigurationUnavailable::class.java) { client.stream(ID) }
+        assertEquals(YouTubeConfigurationUnavailable.MESSAGE, error.message)
+        assertFalse(local.vkprototype.playback.trackFault(error))
+        assertTrue(YouTubeConfigurationUnavailable.inChain(IOException("wrapped", error)))
+        assertEquals(1, requested("/player").size)
+    }
+
+    @Test fun connectionProgressBelongsToOnePlayback() {
+        val first = YouTubeConnectionProgress()
+        val second = YouTubeConnectionProgress()
+        first.checking(2, 6)
+        assertTrue(first.attempt.value!!.contains("2 из 6"))
+        assertNull(second.attempt.value)
+        second.checking(1, 3)
+        first.clear()
+        assertNull(first.attempt.value)
+        assertTrue(second.attempt.value!!.contains("1 из 3"))
+        second.clear()
+        assertNull(second.attempt.value)
+    }
+
     @Test fun firstReasonStandsWhenNoAppGetsAudio() {
         val age = """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}"""
         val client = youtube { (if ("VISIONOS" in it.sent.toString()) 200 else 403) to age }
@@ -381,18 +407,18 @@ class YouTubeMusicTest {
     }
 
     @Test fun transportHostIsolation() {
-        assertTrue(HydraTransport.allowed(URI("https://www.youtube.com/youtubei/v1/search")))
-        assertTrue(HydraTransport.isMedia(URI("https://rr1.googlevideo.com/videoplayback")))
-        assertFalse(HydraTransport.allowed(URI("https://music.youtube.com/")))
-        assertFalse(HydraTransport.allowed(URI("https://www.youtube.com.evil.example/")))
-        assertFalse(HydraTransport.allowed(URI("https://vk.com/")))
-        assertFalse(HydraTransport.allowed(URI("https://music.yandex.ru/")))
-        assertFalse(HydraTransport.allowed(URI("http://www.youtube.com/")))
+        assertTrue(YouTubeTransport.allowed(URI("https://www.youtube.com/youtubei/v1/search")))
+        assertTrue(YouTubeTransport.isMedia(URI("https://rr1.googlevideo.com/videoplayback")))
+        assertFalse(YouTubeTransport.allowed(URI("https://music.youtube.com/")))
+        assertFalse(YouTubeTransport.allowed(URI("https://www.youtube.com.evil.example/")))
+        assertFalse(YouTubeTransport.allowed(URI("https://vk.com/")))
+        assertFalse(YouTubeTransport.allowed(URI("https://music.yandex.ru/")))
+        assertFalse(YouTubeTransport.allowed(URI("http://www.youtube.com/")))
     }
     @Test fun vpnDisablesHydra() {
-        assertFalse(HydraTransport.shouldUseHydra(true, true))
-        assertTrue(HydraTransport.shouldUseHydra(false, true))
-        assertFalse(HydraTransport.shouldUseHydra(false, false))
+        assertFalse(YouTubeTransport.shouldUseByeDpi(true, true))
+        assertTrue(YouTubeTransport.shouldUseByeDpi(false, true))
+        assertFalse(YouTubeTransport.shouldUseByeDpi(false, false))
     }
 
     @Test fun onlyServerAnnouncedCdnIsUsed() {
@@ -402,5 +428,36 @@ class YouTubeMusicTest {
         assertTrue(alternate?.rawQuery?.contains("sig=a%2Bb%3D") == true)
         assertNull(alternateYouTubeAudio(URI("https://r1.googlevideo.com/videoplayback?fvip=1&mn=sn-one%2Cevil.example")))
         assertNull(alternateYouTubeAudio(URI("https://evil.example/?fvip=1&mn=sn-one%2Csn-two")))
+    }
+
+    @Test fun downloadedByeDpiStrategiesAreDataOnly() {
+        val safe = ByeDpiConfigs.parseLine("-s1 -d3+s --auto=torst --tlsrec 1+s")
+        assertNotNull(safe)
+        assertTrue(safe!!.args.contains("-s"))
+        assertNotNull(ByeDpiConfigs.parseLine("-n {sni} -Qr -f-1 -a1"))
+        assertNull(ByeDpiConfigs.parseLine("-i 0.0.0.0 -s1"))
+        assertNull(ByeDpiConfigs.parseLine("-p8123 -s1"))
+        assertNull(ByeDpiConfigs.parseLine("-D -s1"))
+        assertNull(ByeDpiConfigs.parseLine("--fake-data /data/local/tmp/a"))
+        assertNull(ByeDpiConfigs.parseLine("-l:file"))
+        assertNull(ByeDpiConfigs.parseLine("-n unknown.example"))
+        assertNull(ByeDpiConfigs.parseLine("-s999999"))
+        assertNull(ByeDpiConfigs.parseLine("-s1 ; other"))
+        assertEquals(1, ByeDpiConfigs.parse("-s1\n-s1\n-p1").size)
+    }
+
+    @Test fun byeDpiChecksActualRange() {
+        assertEquals(65536, YouTubeTransport.mediaLength("bytes=0-65535","bytes 0-65535/1000000","audio/mp4"))
+        assertNull(YouTubeTransport.mediaLength("bytes=0-65535","bytes 1-65536/1000000","audio/mp4"))
+        assertNull(YouTubeTransport.mediaLength("bytes=0-65535","bytes 0-65535/1000000","text/html"))
+        assertNull(YouTubeTransport.mediaLength("bytes=0-999999","bytes 0-999999/1000000","audio/mp4"))
+    }
+
+    @Test fun rememberedStrategyFirstThenRotation() {
+        val list = ByeDpiConfigs.parse("-s1\n-s2\n-d3\n-r4")
+        assertEquals(4,list.size)
+        assertEquals(list[2], YouTubeTransport.strategyOrder(list,list[2].id,1).first())
+        assertEquals(listOf(list[2], list[3],list[0],list[1]), YouTubeTransport.strategyOrder(list,null,2))
+        assertEquals(list.size,YouTubeTransport.strategyOrder(list,list[1].id,2).distinct().size)
     }
 }

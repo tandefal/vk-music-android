@@ -15,9 +15,9 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.6.3"
-        testInstrumentationRunner = "local.vkprototype.HydraInstrumentation"
+        versionCode = 24
+        versionName = "0.6.4"
+        testInstrumentationRunner = "local.vkprototype.YouTubeInstrumentation"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }
 
@@ -35,7 +35,7 @@ android {
         }
     }
 
-    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libhydra_transport.so" } }
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libbyedpi.so" } }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -52,6 +52,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp-android:5.3.2")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     // Tracks VK gives only as HLS or a DASH stream in parts: the player picks these up by the link's type.
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")

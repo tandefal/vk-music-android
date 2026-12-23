@@ -15,7 +15,7 @@ internal enum class MusicService(
     YOUTUBE("YouTube", "YouTube", "YouTube Микс", "yt:");
 
     /** What to check when the service does not answer. */
-    val unreachable: String get() = if (this == YOUTUBE) "Проверьте интернет: YouTube не ответил через HYDRA"
+    val unreachable: String get() = if (this == YOUTUBE) "Проверьте интернет: YouTube не ответил"
         else "Проверьте подключение к интернету"
 }
 

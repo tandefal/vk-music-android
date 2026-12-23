@@ -66,7 +66,7 @@ private const val VISITOR = "visitor_id"
 private const val RADIO = "RD"
 
 private const val CLOSED = "YouTube недоступен в текущем регионе"
-private const val REFUSED = "YouTube не разрешил воспроизведение или не ответил через HYDRA"
+private const val REFUSED = "YouTube не разрешил воспроизведение или не ответил"
 private const val OUTDATED = "YouTube больше не отдаёт звук этой версии приложения. Обновите приложение"
 
 private val videoId = Regex("[A-Za-z0-9_-]{11}")
@@ -217,15 +217,20 @@ internal class YouTubeMusicClient(
         // A distrusted guest gets only about the first megabyte, then HTTP 403. A byte from behind it tells before the track starts.
         val end = (format.optString("contentLength").toLongOrNull() ?: Long.MAX_VALUE) - 1
         val probe = end.coerceIn(0, 1_100_000)
+        var selectionFailed = false
         fun probeLink(uri: URI): Int = try {
             request(uri, mapOf("User-Agent" to app.agent, "Accept-Encoding" to "identity", "Range" to "bytes=$probe-${minOf(end, probe + 65_535)}")) { it.responseCode }
-        } catch (_: IOException) { 0 }
+        } catch (error: IOException) {
+            if (YouTubeConfigurationUnavailable.inChain(error)) selectionFailed = true
+            0
+        }
         var code = probeLink(link)
         // A server-announced alternate CDN is a separate route; never invent destinations.
         if (code == 0 || code >= 500) alternateYouTubeAudio(link)?.let { alternative ->
             val other = probeLink(alternative)
             if (other == 206 || other == 416) { link = alternative; code = other }
         }
+        if (code == 0 && selectionFailed) throw YouTubeConfigurationUnavailable()
         if (code != 206 && code != 416 && code != 200) throw ServiceRefusal(REFUSED)
         val itag = format.optInt("itag")
         return VkStream(link, format.optString("approxDurationMs").toLongOrNull() ?: 0, app.agent, audioHosts,

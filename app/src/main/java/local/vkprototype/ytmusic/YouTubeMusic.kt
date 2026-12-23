@@ -20,7 +20,7 @@ private const val LIKES = "LL"
 
 /** YouTube. Guests search, listen to the chart and to a mix; an account adds its likes, playlists and a mix of its own. */
 internal class YouTubeMusic(context: Context, scope: CoroutineScope) :
-    MusicModule<YouTubeMusicClient>(context, scope, MusicService.YOUTUBE, youtubeCookieKey, { cookie -> YouTubeMusicClient(cookie) { uri -> HydraTransport.connection(context, uri) } }) {
+    MusicModule<YouTubeMusicClient>(context, scope, MusicService.YOUTUBE, youtubeCookieKey, { cookie -> YouTubeMusicClient(cookie) { uri -> YouTubeTransport.connection(context, uri) } }) {
 
     override fun needsSignIn(source: MusicSource): Boolean = source == MusicSource.COLLECTION || source == MusicSource.PLAYLIST
 
@@ -68,7 +68,9 @@ internal class YouTubeMusic(context: Context, scope: CoroutineScope) :
 
     override suspend fun setLike(row: MusicRow, add: Boolean) = api { it.like(row.serviceId, add) }
 
-    override suspend fun stream(row: MusicRow): VkStream = api { it.stream(row.serviceId) }
+    override suspend fun stream(row: MusicRow): VkStream = stream(row, null)
+    suspend fun stream(row: MusicRow, progress: YouTubeConnectionProgress?): VkStream =
+        api { YouTubeTransport.withProgress(progress) { it.stream(row.serviceId) } }
 
     override suspend fun lyrics(row: MusicRow): Lyrics? = api { it.lyrics(row.serviceId) }
 }

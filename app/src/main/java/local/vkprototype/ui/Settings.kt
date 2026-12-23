@@ -144,11 +144,24 @@ internal fun SettingsScreen(
                     AppIcons.MusicNote,
                     module.service.title,
                     when (module.service) {
-                        MusicService.YOUTUBE -> "Обычный YouTube: поиск, подборки и плейлисты. Для аудио используется HYDRA без VPN."
+                        MusicService.YOUTUBE -> "Поиск, подборки и плейлисты YouTube. Без VPN."
                         else -> "Поиск, Моя волна, «Мне нравится» и плейлисты рядом с VK"
                     },
                     Modifier.toggleable(module.enabled, role = Role.Switch, onValueChange = module.onEnabled),
                 ) { Switch(module.enabled, null) }
+                if (module.enabled && module.service == MusicService.YOUTUBE) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val scope = androidx.compose.runtime.rememberCoroutineScope()
+                    val status = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("Загрузить актуальные настройки") }
+                    SettingRow(AppIcons.Refresh, "Обновить конфигурации YouTube", status.value,
+                        Modifier.clickable(enabled = status.value != "Обновление…", role = Role.Button) {
+                            status.value = "Обновление…"
+                            scope.launch {
+                                status.value = try { "Обновлено: "+local.vkprototype.ytmusic.ByeDpiConfigs.refresh(context)+" вариантов" }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { "Не удалось обновить, прежние настройки сохранены" }
+                            }
+                        })
+                }
                 if (module.enabled) {
                     // The account line is the sign-out button once signed in.
                     SettingRow(

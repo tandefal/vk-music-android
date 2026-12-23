@@ -31,8 +31,10 @@ import kotlinx.coroutines.withContext
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.VkManifest
 import local.vkprototype.vkweb.VkStream
-import local.vkprototype.ytmusic.HydraMediaSource
-import local.vkprototype.ytmusic.HydraTransport
+import local.vkprototype.ytmusic.YouTubeMediaSource
+import local.vkprototype.ytmusic.YouTubeTransport
+import local.vkprototype.ytmusic.YouTubeConnectionProgress
+import local.vkprototype.ytmusic.YouTubeConfigurationUnavailable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -105,8 +107,8 @@ internal class NativePlayer(
         prepare(item.title, item.artist, item, null, coverUrl, start, startAt = startAt)
 
     /** [whole] fetches the full track at once for auto-download, which then copies it from the stream cache. */
-    fun stream(row: MusicRow, source: VkStream, start: Boolean, whole: Boolean, startAt: Long = 0) {
-        prepare(row.title, row.artist, null, source, row.cover, start, whole, row.key, startAt)
+    fun stream(row: MusicRow, source: VkStream, start: Boolean, whole: Boolean, startAt: Long = 0, progress: YouTubeConnectionProgress? = null) {
+        prepare(row.title, row.artist, null, source, row.cover, start, whole, row.key, startAt, progress)
         if (engine != null) streaming = row.key to source
     }
 
@@ -118,12 +120,12 @@ internal class NativePlayer(
         get() = engine?.takeIf { streaming != null }?.let { !it.isLoading && it.duration > 0 && it.bufferedPosition >= it.duration } == true
 
     /** Continues a broken stream from the same place with a fresh link; a paused track stays paused. */
-    fun restream(source: VkStream) {
+    fun restream(source: VkStream, progress: YouTubeConnectionProgress? = null) {
         val player = engine ?: return
         val key = streaming?.first ?: return
         streaming = key to source
         // With a source of its own: the link may be made for another app of YouTube, which the requests then have to name.
-        player.setMediaSource(streamSources(context, source).createMediaSource(streamItem(key, source)), player.currentPosition)
+        player.setMediaSource(streamSources(context, source, progress).createMediaSource(streamItem(key, source)), player.currentPosition)
         player.prepare()
     }
 
@@ -132,7 +134,7 @@ internal class NativePlayer(
 
     private fun prepare(
         title: String, artist: String, file: OfflineTrack?, stream: VkStream?,
-        coverUrl: String?, start: Boolean, whole: Boolean = false, key: String = "", startAt: Long = 0,
+        coverUrl: String?, start: Boolean, whole: Boolean = false, key: String = "", startAt: Long = 0, progress: YouTubeConnectionProgress? = null,
     ) {
         releaseEngine()
         error = null
@@ -147,7 +149,7 @@ internal class NativePlayer(
             bass = meter
             builder.setRenderersFactory(meter.renderers(context))
             val item = if (stream == null) MediaItem.fromUri(requireNotNull(file).uri) else {
-                builder.setMediaSourceFactory(streamSources(context, stream))
+                builder.setMediaSourceFactory(streamSources(context, stream, progress))
                 // Playback still starts after a few seconds of audio while the rest keeps coming.
                 if (whole) builder.setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
                     WHOLE_TRACK_MS, WHOLE_TRACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
@@ -202,7 +204,8 @@ internal class NativePlayer(
                     if (engine !== player) return
                     // ExoPlayer has already retried the connection; past that the service resumes with a fresh link.
                     val network = error.errorCode in 2000..2999 || error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
-                    if (stream == null || !network || !onStreamLost()) fail()
+                    if (YouTubeConfigurationUnavailable.inChain(error)) fail(YouTubeConfigurationUnavailable.MESSAGE)
+                    else if (stream == null || !network || !onStreamLost()) fail()
                 }
             })
             player.setMediaItem(item, startAt)
@@ -344,11 +347,11 @@ internal class NativePlayer(
         duck(false)
     }
 
-    fun fail() {
+    fun fail(message: String = "Не удалось воспроизвести трек") {
         val failed = track
         stop()
         // Set first: a queue that skips the track starts the next one, which clears it.
-        error = "Не удалось воспроизвести трек"
+        error = message
         onFailure(failed)
     }
 
@@ -388,7 +391,7 @@ private fun streamItem(key: String, stream: VkStream): MediaItem =
         }).build()
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private fun streamSources(context: Context, stream: VkStream) = DefaultMediaSourceFactory(audioSource(context, stream)).apply {
+private fun streamSources(context: Context, stream: VkStream, progress: YouTubeConnectionProgress?) = DefaultMediaSourceFactory(audioSource(context, stream, progress = progress)).apply {
     // The parts of a playlist are repeated each from its own start.
     if (stream.manifest == null) setLoadErrorHandlingPolicy(SeekErrors)
 }
@@ -400,7 +403,7 @@ private fun streamSources(context: Context, stream: VkStream) = DefaultMediaSour
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private object SeekErrors : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(error: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (error.loadEventInfo.bytesLoaded == 0L && error.loadEventInfo.dataSpec.position > 0) C.TIME_UNSET
+        if (YouTubeConfigurationUnavailable.inChain(error.exception) || error.loadEventInfo.bytesLoaded == 0L && error.loadEventInfo.dataSpec.position > 0) C.TIME_UNSET
         else super.getRetryDelayMsFor(error)
 }
 
@@ -417,15 +420,15 @@ internal object StreamCache {
 
 /** Network audio through the stream cache. Only [VkStream.hosts] may serve it, also after a redirect. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()) =
+internal fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory(), progress: YouTubeConnectionProgress? = null) =
     CacheDataSource.Factory().setCache(StreamCache.get(context))
         .setUpstreamDataSourceFactory(http.setUserAgent(stream.userAgent).let { factory ->
             DataSource.Factory {
-                val youtube = HydraTransport.isMedia(stream.uri)
-                val useHydra = youtube && !HydraTransport.vpnActive(context)
-                val upstream = if (useHydra) HydraMediaSource(context, stream.userAgent, stream.picture) else factory.createDataSource()
+                val youtube = YouTubeTransport.isMedia(stream.uri)
+                val useByeDpi = youtube && !YouTubeTransport.vpnActive(context)
+                val upstream = if (useByeDpi) YouTubeMediaSource(context, stream.userAgent, stream.picture, progress) else factory.createDataSource()
                 val source = AllowedHostSource(upstream, stream.hosts)
-                if (stream.partBytes == null) source else PartedSource(source, if (youtube && !useHydra) 10L shl 20 else stream.partBytes, if (useHydra) ({ HydraTransport.partBytes(context) }) else null)
+                if (stream.partBytes == null) source else PartedSource(source, if (youtube && !useByeDpi) 10L shl 20 else stream.partBytes, if (useByeDpi) ({ YouTubeTransport.partBytes(context) }) else null)
             }
         })
         // A broken cache file fails one read; the next attempt goes to the network.

@@ -71,3 +71,5 @@
 - docs/HYDRA_TEST.md: фактические результаты устройства.
 
 - 0.6.3: native-hydra/learner.go, adaptive_test.go и quic-crypto.patch — перенос локального обучения; HydraTransport.kt обрабатывает сетевой выбор, IPv6 и отключение при VPN. Проверка: docs/HYDRA_TEST.md.
+
+- 0.6.4: YouTubeTransport.kt + ByeDpiConfigs.kt use only ByeDPI, configuration update button, playback-scoped connection progress, and active-network VPN detection. Official native binary provenance: native-byedpi/README.md. Verification: docs/BYEDPI_TEST.md.
