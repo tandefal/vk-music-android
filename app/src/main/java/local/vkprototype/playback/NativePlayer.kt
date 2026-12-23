@@ -421,9 +421,11 @@ internal fun audioSource(context: Context, stream: VkStream, http: DefaultHttpDa
     CacheDataSource.Factory().setCache(StreamCache.get(context))
         .setUpstreamDataSourceFactory(http.setUserAgent(stream.userAgent).let { factory ->
             DataSource.Factory {
-                val upstream = if (HydraTransport.isMedia(stream.uri)) HydraMediaSource(context, stream.userAgent, stream.picture) else factory.createDataSource()
+                val youtube = HydraTransport.isMedia(stream.uri)
+                val useHydra = youtube && !HydraTransport.vpnActive(context)
+                val upstream = if (useHydra) HydraMediaSource(context, stream.userAgent, stream.picture) else factory.createDataSource()
                 val source = AllowedHostSource(upstream, stream.hosts)
-                if (stream.partBytes == null) source else PartedSource(source, stream.partBytes)
+                if (stream.partBytes == null) source else PartedSource(source, if (youtube && !useHydra) 10L shl 20 else stream.partBytes, if (useHydra) ({ HydraTransport.partBytes(context) }) else null)
             }
         })
         // A broken cache file fails one read; the next attempt goes to the network.
@@ -447,7 +449,7 @@ private class AllowedHostSource(private val upstream: DataSource, private val ho
 
 /** Asks for a file in parts of [partBytes], while the cache and the player above read it as one. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private class PartedSource(private val upstream: DataSource, private val partBytes: Long) : DataSource by upstream {
+private class PartedSource(private val upstream: DataSource, private val partBytes: Long, private val adaptivePart: (() -> Long)? = null) : DataSource by upstream {
     private lateinit var spec: DataSpec
     private var length = 0L
     private var done = 0L
@@ -466,7 +468,8 @@ private class PartedSource(private val upstream: DataSource, private val partByt
     }
 
     private fun openPart() {
-        upstream.open(spec.subrange(done, if (length == C.LENGTH_UNSET.toLong()) partBytes else minOf(partBytes, length - done)))
+        val part = adaptivePart?.invoke() ?: partBytes
+        upstream.open(spec.subrange(done, if (length == C.LENGTH_UNSET.toLong()) part else minOf(part, length - done)))
     }
 
     override fun read(buffer: ByteArray, offset: Int, size: Int): Int {

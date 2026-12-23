@@ -15,8 +15,8 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.6.2"
+        versionCode = 23
+        versionName = "0.6.3"
         testInstrumentationRunner = "local.vkprototype.HydraInstrumentation"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }

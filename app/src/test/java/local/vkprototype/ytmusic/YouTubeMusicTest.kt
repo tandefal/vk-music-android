@@ -230,12 +230,12 @@ class YouTubeMusicTest {
         assertTrue(stream.userAgent.startsWith("com.google.visionos.youtube/"))
         assertEquals(163_096L, stream.duration)
         assertEquals("yt:$ID:140", stream.cacheKey)
-        assertEquals(10_485_760L, stream.partBytes)
+        assertEquals(131_072L, stream.partBytes)
         assertFalse(stream.picture)
         assertEquals(listOf("guest1", "guest2"), requested("/player").map { it.getRequestProperty("X-Goog-Visitor-Id") })
         assertEquals(listOf("guest1", "guest2"), requested("/player")
             .map { it.sent.getJSONObject("context").getJSONObject("client").getString("visitorData") })
-        assertEquals(setOf("bytes=1100000-1100000"), requested("/videoplayback").map { it.getRequestProperty("Range") }.toSet())
+        assertEquals(setOf("bytes=1100000-1165535"), requested("/videoplayback").map { it.getRequestProperty("Range") }.toSet())
     }
 
     @Test fun takesSoundOfVideoFileWhenNothingElseIsLeft() {
@@ -388,5 +388,19 @@ class YouTubeMusicTest {
         assertFalse(HydraTransport.allowed(URI("https://vk.com/")))
         assertFalse(HydraTransport.allowed(URI("https://music.yandex.ru/")))
         assertFalse(HydraTransport.allowed(URI("http://www.youtube.com/")))
+    }
+    @Test fun vpnDisablesHydra() {
+        assertFalse(HydraTransport.shouldUseHydra(true, true))
+        assertTrue(HydraTransport.shouldUseHydra(false, true))
+        assertFalse(HydraTransport.shouldUseHydra(false, false))
+    }
+
+    @Test fun onlyServerAnnouncedCdnIsUsed() {
+        val original = URI("https://rr1---sn-one.googlevideo.com/videoplayback?mn=sn-one%2Csn-two&fvip=1&sig=a%2Bb%3D")
+        val alternate = alternateYouTubeAudio(original)
+        assertEquals("rr1---sn-two.googlevideo.com", alternate?.host)
+        assertTrue(alternate?.rawQuery?.contains("sig=a%2Bb%3D") == true)
+        assertNull(alternateYouTubeAudio(URI("https://r1.googlevideo.com/videoplayback?fvip=1&mn=sn-one%2Cevil.example")))
+        assertNull(alternateYouTubeAudio(URI("https://evil.example/?fvip=1&mn=sn-one%2Csn-two")))
     }
 }

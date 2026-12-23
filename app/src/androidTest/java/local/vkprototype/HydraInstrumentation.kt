@@ -38,7 +38,7 @@ class HydraInstrumentation : Instrumentation() {
             check(page.rows.isNotEmpty())
             result.putInt("search_rows", page.rows.size)
             val id = "aqz-KE-bpKQ"
-            val stream = client.stream(id)
+            val stream = client.stream(id).copy(cacheKey = "yt:$id:adaptive-smoke-${SystemClock.elapsedRealtime()}")
             Log.i(tag, "STREAM_RESOLVED duration=${stream.duration}")
             runOnMainSync {
                 player = ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(audioSource(context, stream))).build()
@@ -64,6 +64,7 @@ class HydraInstrumentation : Instrumentation() {
             val bytes = runBlocking { copyStream(context, "yt:$id", stream, file!!, 32L shl 20) }
             check(bytes > 1_000_000 && file!!.length() == bytes)
             result.putLong("download_bytes", bytes)
+            result.putInt("network_history_files", context.filesDir.listFiles()?.count { it.name.startsWith("hydra-x-") && it.name.endsWith(".json") } ?: 0)
             Log.i(tag, "DOWNLOAD bytes=$bytes")
             result.putString("result", "PASS")
             finish(Activity.RESULT_OK, result)

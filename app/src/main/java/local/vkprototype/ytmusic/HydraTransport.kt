@@ -18,25 +18,74 @@ import java.util.concurrent.ConcurrentHashMap
 /** HYDRA has its own per-network profile history, and never handles other services. */
 internal object HydraTransport {
     private val hosts = setOf("www.youtube.com", "youtubei.googleapis.com", "googlevideo.com")
-    private val winners = ConcurrentHashMap<String, String>()
+    private class Window {
+        var bytes = 128L * 1024
+        private var successes = 0
+        private var fast = 0
+        @Synchronized fun size() = bytes
+        @Synchronized fun exploration() = fast >= 3 && successes > 0 && successes % 8 == 0
+        @Synchronized fun success(count: Long, ms: Long, attempts: Int) {
+            if (count < 64 * 1024) return
+            successes++
+            if (ms < 400 && attempts == 1) { fast++; bytes = minOf(512L * 1024, bytes * 2) }
+            else {
+                fast = 0
+                if (ms > 1800 || attempts > 1) bytes = maxOf(64L * 1024, bytes / 2)
+            }
+        }
+        @Synchronized fun failure() { fast = 0; bytes = maxOf(64L * 1024, bytes / 2) }
+    }
+    private val windows = ConcurrentHashMap<Long, Window>()
+    fun partBytes(context: Context): Long {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        return cm.activeNetwork?.let { windows.computeIfAbsent(it.networkHandle) { Window() }.size() } ?: 128L * 1024
+    }
+
+    /** Per-network salted local key; no raw network identifiers are written to reports. */
+    @Synchronized private fun stateFile(context: Context, cm: ConnectivityManager, network: android.net.Network): File {
+        val prefs = context.getSharedPreferences("hydra-private", Context.MODE_PRIVATE)
+        val salt = prefs.getString("salt", null) ?: java.util.UUID.randomUUID().toString().also {
+            prefs.edit().putString("salt", it).commit()
+        }
+        val lp = cm.getLinkProperties(network)
+        val caps = cm.getNetworkCapabilities(network)
+        val cellular = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        val operator = if (cellular) runCatching { context.getSystemService(android.telephony.TelephonyManager::class.java).networkOperator }.getOrNull().orEmpty() else ""
+        // Routes and DNS are used instead of location permission/SSID. A collision still gets revalidated.
+        val local = "$salt|$cellular|$wifi|$operator|${lp?.interfaceName}|${lp?.dnsServers}|${lp?.routes}"
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(local.toByteArray(Charsets.UTF_8))
+        val key = hash.take(12).joinToString("") { "%02x".format(it.toInt() and 255) }
+        return File(context.filesDir, "hydra-x-$key.json")
+    }
+
+
     fun isMedia(uri: URI) = offlineUrl(uri.toString(), setOf("googlevideo.com")) != null
     fun allowed(uri: URI) = offlineUrl(uri.toString(), hosts) != null &&
         (uri.host == "www.youtube.com" || uri.host == "youtubei.googleapis.com" || isMedia(uri))
 
+    @Suppress("DEPRECATION")
+    fun vpnActive(context: Context): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        // The normal network stack is used whenever Android exposes a VPN.
+        val networks = listOfNotNull(cm.activeNetwork) + cm.allNetworks.toList()
+        return networks.any { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true }
+    }
+    fun shouldUseHydra(vpn: Boolean, nativeAvailable: Boolean): Boolean = !vpn && nativeAvailable
     fun connection(context: Context, uri: URI): HttpURLConnection {
         if (!allowed(uri)) throw IOException("HYDRA host not allowed")
         val binary = File(context.applicationInfo.nativeLibraryDir, "libhydra_transport.so")
         // Non-ARM64 builds retain direct HTTPS, VK and Yandex never enter here.
-        if (!binary.canExecute()) { Log.w("HydraTransport", "Native HYDRA unavailable; direct HTTPS"); return uri.toURL().openConnection() as HttpURLConnection }
+        if (!shouldUseHydra(vpnActive(context), binary.canExecute())) { Log.i("HydraTransport", "YouTube uses standard HTTPS"); return uri.toURL().openConnection() as HttpURLConnection }
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val network = cm.activeNetwork ?: throw IOException("No active network")
-        val dnsServers = cm.getLinkProperties(network)?.dnsServers.orEmpty()
-        val dns = (dnsServers.firstOrNull { it is java.net.Inet4Address } ?: dnsServers.firstOrNull())?.hostAddress
-            ?: throw IOException("No network DNS")
-        return Connection(uri, binary, dns, "${network.networkHandle}:${if (isMedia(uri)) "media" else uri.host}")
+        val dns = cm.getLinkProperties(network)?.dnsServers.orEmpty().mapNotNull { it.hostAddress }
+        val window = if (isMedia(uri)) windows.computeIfAbsent(network.networkHandle) { Window() } else null
+        return Connection(uri, binary, cm, network, dns, stateFile(context, cm, network), window)
     }
 
-    private class Connection(uri: URI, private val binary: File, private val dns: String, private val key: String) :
+    private class Connection(uri: URI, private val binary: File, private val cm: ConnectivityManager,
+        private val network: android.net.Network, private val dns: List<String>, private val state: File, private val window: Window?) :
         HttpURLConnection(uri.toURL()) {
         private val requestHeaders = linkedMapOf<String, String>()
         private val body = ByteArrayOutputStream()
@@ -52,8 +101,13 @@ internal object HydraTransport {
             try {
                 val p = ProcessBuilder(binary.absolutePath).redirectError(File("/dev/null")).start()
                 process = p
-                val request = JSONObject().put("URL", url.toString()).put("Method", requestMethod).put("DNS", dns)
-                    .put("Preferred", winners[key].orEmpty()).put("Body", Base64.encodeToString(body.toByteArray(), Base64.NO_WRAP))
+                // Android's resolver is aware of the real network (including IPv6-only/DNS64 mobile networks).
+                val addresses = runCatching { network.getAllByName(url.host).mapNotNull { it.hostAddress } }.getOrDefault(emptyList())
+                if (cm.activeNetwork != network) throw IOException("YouTube network changed")
+                val request = JSONObject().put("URL", url.toString()).put("Method", requestMethod)
+                    .put("DNSs", org.json.JSONArray(dns)).put("Addresses", org.json.JSONArray(addresses))
+                    .put("State", state.absolutePath).put("Explore", window?.exploration() == true)
+                    .put("Body", Base64.encodeToString(body.toByteArray(), Base64.NO_WRAP))
                     .put("Headers", JSONObject(requestHeaders))
                 p.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
                 val bytes = BufferedInputStream(p.inputStream).also { input = it }
@@ -75,10 +129,12 @@ internal object HydraTransport {
                     val values = map.getJSONArray(name)
                     (0 until values.length()).map(values::getString)
                 }
-                if (code in 200..299) winners[key] = response.optString("Profile")
-                Log.i("HydraTransport", "YouTube ${if (isMedia(finalUri)) "media" else "API"} ${response.optString("Profile")} ${response.optString("Protocol")} HTTP $code")
+                if (code == 206 && response.optBoolean("Verified")) window?.success(response.optLong("ResponseBytes"), response.optLong("BodyMs"), response.optInt("Attempts",1))
+                Log.i("HydraTransport", "YouTube ${if (isMedia(finalUri)) "media" else "API"} ${response.optString("Profile")} ${response.optString("Protocol")} HTTP $code attempts=${response.optInt("Attempts")} verified=${response.optBoolean("Verified")} bytes=${response.optLong("ResponseBytes")}")
                 connected = true
             } catch (e: Exception) {
+                window?.failure()
+                Log.w("HydraTransport", "YouTube request failed: "+e.javaClass.simpleName)
                 disconnect()
                 if (e is IOException) throw e
                 throw IOException("HYDRA response invalid", e)

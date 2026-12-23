@@ -213,18 +213,23 @@ internal class YouTubeMusicClient(
             throw if (error.refused) ServiceRefusal(REFUSED) else if (error.code < 500) ServiceRefusal(OUTDATED) else error
         }
         val format = pickYouTubeAudio(answer, id)
-        val link = URI(format.optString("url"))
+        var link = URI(format.optString("url"))
         // A distrusted guest gets only about the first megabyte, then HTTP 403. A byte from behind it tells before the track starts.
         val end = (format.optString("contentLength").toLongOrNull() ?: Long.MAX_VALUE) - 1
         val probe = end.coerceIn(0, 1_100_000)
-        val code = try { request(link, mapOf("User-Agent" to app.agent, "Accept-Encoding" to "identity", "Range" to "bytes=$probe-$probe")) {
-            it.responseCode
-        } } catch (_: IOException) { throw ServiceRefusal(REFUSED) }
-        // 416 means the file ends before that byte.
-        if (code >= 400 && code != 416) throw ServiceRefusal(REFUSED)
+        fun probeLink(uri: URI): Int = try {
+            request(uri, mapOf("User-Agent" to app.agent, "Accept-Encoding" to "identity", "Range" to "bytes=$probe-${minOf(end, probe + 65_535)}")) { it.responseCode }
+        } catch (_: IOException) { 0 }
+        var code = probeLink(link)
+        // A server-announced alternate CDN is a separate route; never invent destinations.
+        if (code == 0 || code >= 500) alternateYouTubeAudio(link)?.let { alternative ->
+            val other = probeLink(alternative)
+            if (other == 206 || other == 416) { link = alternative; code = other }
+        }
+        if (code != 206 && code != 416 && code != 200) throw ServiceRefusal(REFUSED)
         val itag = format.optInt("itag")
         return VkStream(link, format.optString("approxDurationMs").toLongOrNull() ?: 0, app.agent, audioHosts,
-            partBytes = 10L shl 20, picture = itag == VIDEO, cacheKey = "${MusicService.YOUTUBE.prefix}$id:$itag")
+            partBytes = 128L shl 10, picture = itag == VIDEO, cacheKey = "${MusicService.YOUTUBE.prefix}$id:$itag")
     }
 
     private fun signedIn(): String = cookie ?: throw ServiceLoginRequired(MusicService.YOUTUBE)
@@ -381,6 +386,24 @@ private fun track(id: String?, index: Int, title: String, artist: String, length
 }
 
 /** Ordinary YouTube search and playlist rows, in response order. */
+/** Only use an alternate CDN explicitly named in the signed media URL. */
+internal fun alternateYouTubeAudio(uri: URI): URI? {
+    if (offlineUrl(uri.toString(), setOf("googlevideo.com")) == null) return null
+    val parts = uri.rawQuery?.split('&')?.toMutableList() ?: return null
+    fun param(name: String) = parts.firstOrNull { it.substringBefore('=') == name }?.substringAfter('=', "")
+        ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+    val fvip = param("fvip")?.takeIf { it.matches(Regex("[0-9]{1,3}")) } ?: return null
+    val nodes = param("mn")?.split(',') ?: return null
+    val index = param("fallback_count")?.toIntOrNull() ?: 0
+    if (index !in 0..8) return null
+    val next = index + 1
+    val node = nodes.getOrNull(next)?.takeIf { it.matches(Regex("sn-[a-z0-9-]{1,50}")) } ?: return null
+    val host = (if (uri.host.startsWith("rr")) "rr" else "r") + fvip + "---" + node + ".googlevideo.com"
+    val at = parts.indexOfFirst { it.substringBefore('=') == "fallback_count" }
+    if (at >= 0) parts[at] = "fallback_count=$next" else parts += "fallback_count=$next"
+    return offlineUrl("https://$host${uri.rawPath}?${parts.joinToString("&")}", setOf("googlevideo.com"))
+}
+
 internal fun parseOrdinaryVideos(answer: JSONObject): YouTubePage {
     val items = mutableListOf<JSONObject>()
     fun visit(node: Any?) {

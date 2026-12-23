@@ -33,3 +33,14 @@ across providers; report actual results only.
 
 Dependencies: Go standard library and quic-go v0.50.1, with versions recorded
 in go.mod/go.sum. quic-go and qpack are MIT licensed.
+
+## 0.6.3: adaptive engine
+
+The imported learner evolves bounded genomes, keeps API/media history in the app's private per-network files, validates the complete audio range before forwarding it and changes future chunk sizes from observed performance. System Android resolution provides actual IPv4/IPv6/DNS64 addresses; VPN detection selects ordinary HTTPS instead. No external learning service. To reproduce the native build with the pinned quic-go patch, from the repository root:
+
+1. `cd native-hydra; go mod vendor; cd ..`
+2. `git apply native-hydra/quic-crypto.patch` (once on clean vendor)
+3. `cd native-hydra; go test -mod=vendor ./...`
+4. PowerShell: `$env:GOOS='android'; $env:GOARCH='arm64'; $env:CGO_ENABLED='0'; go build -mod=vendor -trimpath -ldflags '-s -w' -o ../app/src/main/jniLibs/arm64-v8a/libhydra_transport.so .`
+
+Vendor sources are reproducible and not committed; the patch and binary are kept with the module. The patched QUIC implementation and the original hostname/chain validation are covered by prior lab tests and local native tests. Physical mobile/VPN tests are pending.
