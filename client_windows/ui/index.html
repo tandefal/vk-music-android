@@ -10,7 +10,7 @@
 <body>
   <div id="drag" data-tauri-drag-region></div>
 
-  <nav id="side" aria-label="Разделы">
+  <nav id="side" aria-label="Разделы" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region><img src="logo.png" alt=""><span>MusicHub</span></div>
     <div id="services" role="group" aria-label="Сервис"></div>
     <div id="pages"></div>
@@ -32,8 +32,8 @@
     <section id="bar" aria-label="Плеер" hidden></section>
   </div>
 
-  <aside id="settings" aria-label="Настройки" hidden></aside>
-  <section id="full" aria-label="Плеер на всё окно" hidden></section>
+  <aside id="settings" aria-label="Настройки" data-tauri-drag-region hidden></aside>
+  <section id="full" aria-label="Плеер на всё окно" data-tauri-drag-region hidden></section>
 
   <div id="window">
     <button type="button" id="minimize" title="Свернуть"><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>

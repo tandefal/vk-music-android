@@ -39,7 +39,7 @@ export function settings(host, { close }) {
     const { style, theme } = state.look;
     const focused = host.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
     const top = host.lastChild?.scrollTop;
-    host.replaceChildren(h('div.head', h('h2', 'Настройки'), h('div.grow'), tool('x', 'Закрыть настройки', close)), h('div.scroll', h('div.box',
+    host.replaceChildren(h('div.head', { 'data-tauri-drag-region': 'deep' }, h('h2', 'Настройки'), h('div.grow'), tool('x', 'Закрыть настройки', close)), h('div.scroll', h('div.box',
       h('section', h('h3', 'Подключённые сервисы'), h('div.group', Object.keys(SERVICES).map(service))),
       h('section', h('h3', 'Внешний вид'), choice('Тема', Object.entries(STYLES), style, (style) => setLook({ style })),
         choice('Цветовая схема', [['dark', 'Тёмная тема', 'moon'], ['light', 'Светлая тема', 'sun']], theme, (theme) => setLook({ theme })), fading()),
@@ -282,7 +282,7 @@ export function full(host, { close, mini, screen }) {
   const [backdrop, name, artist, from] = [h('div.backdrop'), h('h1'), h('div.by.cut'), h('div.from')];
   let cover = picture();
   const [bars, words, ahead, tones] = [spectrum(), lyrics(), queue(), equalizer()];
-  const list = h('aside.queue', { 'aria-label': 'Очередь' }, h('div.head', h('h2', 'Далее по очереди'), tool('list-x', 'Очистить очередь', sound.clearAhead)), ahead.host,
+  const list = h('aside.queue', { 'aria-label': 'Очередь', 'data-tauri-drag-region': true }, h('div.head', { 'data-tauri-drag-region': 'deep' }, h('h2', 'Далее по очереди'), tool('list-x', 'Очистить очередь', sound.clearAhead)), ahead.host,
     h('div.corner', tool('picture-in-picture-2', 'Маленький плеер поверх окон', mini), tool('maximize-2', 'На весь экран', screen)));
   const drag = { 'data-tauri-drag-region': true };
   host.append(backdrop, h('div.stage', drag, h('div.grip.only-mini', { title: 'Перетащить' }, icon('grip')),

@@ -291,7 +291,7 @@ input[type="range"]:hover::-webkit-slider-thumb, input[type="range"]:focus-visib
 /* The player over the whole window is dark in both themes: it lies on the blurred cover. */
 #full { --text: #f4f5fc; --soft: #d5d8ea; --dim: #a2a8c6; --hover: #ffffff14; --line: #ffffff17; color-scheme: dark; position: fixed; inset: 0; z-index: 20; display: grid; grid-template-columns: minmax(0, 1fr) 298px; background: #12172b; color: var(--text); overflow: hidden; animation: rise .22s ease-out; }
 @keyframes rise { from { opacity: 0; translate: 0 26px; } }
-#full .backdrop { position: absolute; inset: -90px; background: #1b1f45 center / cover; filter: blur(70px) saturate(1.35) brightness(.55); transition: background-image .6s; }
+#full .backdrop { position: absolute; inset: -90px; background: #1b1f45 center / cover; filter: blur(70px) saturate(1.35) brightness(.55); transition: background-image .6s; pointer-events: none; }
 #full .backdrop::after { content: ""; position: absolute; inset: 0; background: radial-gradient(60% 60% at 15% 85%, color-mix(in srgb, var(--accent) 34%, transparent), transparent), linear-gradient(200deg, #12172bd9 20%, #12172b66); }
 #full .stage { position: relative; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); min-height: 0; padding: 12px 34px 18px 28px; }
 #full .top { display: flex; align-items: center; gap: 8px; height: 44px; }

@@ -30,7 +30,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tauri::http::{Response, StatusCode, header};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::Notify;
 use updates::Updates;
 use vk::Vk;
@@ -526,6 +526,11 @@ fn main() {
         reveal, open_page, check_update, load_update, window::set_mini, window::fade, tray::report, tray::playing, tray::choose, install::plan,
         install::install, install::finish, install::restart
     ])
-    .run(tauri::generate_context!())
-    .expect("MusicHub не запустился");
+    .build(tauri::generate_context!())
+    .expect("MusicHub не запустился")
+    .run(|app, event| {
+        if let RunEvent::ExitRequested { .. } = event {
+            window::remember(app);
+        }
+    });
 }

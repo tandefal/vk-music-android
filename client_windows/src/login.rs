@@ -2,11 +2,13 @@
 
 use crate::model::*;
 use crate::vk::Vk;
-use crate::{vk, yandex, youtube};
+use crate::{vk, window, yandex, youtube};
 use reqwest::Url;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_2, ICoreWebView2Controller};
+use windows::core::{HSTRING, Interface, w};
 
 const WINDOW: &str = "login";
 
@@ -82,13 +84,29 @@ pub fn cookies(window: &WebviewWindow, link: &str) -> String {
     cookies.iter().map(|cookie| format!("{}={}", cookie.name(), cookie.value())).collect::<Vec<_>>().join("; ")
 }
 
-/// The sign-in of VK is its cookies.
+/// Signs out of VK: its sign-in is the cookies of the main window, and that browser holds no others, since the other services
+/// sign in without leaving any.
 pub fn forget_vk(app: &AppHandle) -> Result<()> {
-    let window = app.get_webview_window("main").ok_or_else(|| Error::fault("Окно закрыто"))?;
-    let cookies = window.cookies().map_err(|error| Error::fault(format!("Нет доступа к cookies: {error}")))?;
-    let of_vk = |domain: &str| ["vk.ru", "vk.com"].iter().any(|site| domain.trim_start_matches('.').ends_with(site));
-    for cookie in cookies.into_iter().filter(|cookie| cookie.domain().is_some_and(of_vk)) {
-        window.delete_cookie(cookie).map_err(|error| Error::fault(format!("Вход не удалён: {error}")))?;
+    let window = app.get_webview_window(window::MAIN).ok_or_else(|| Error::fault("Окно закрыто"))?;
+    let failed = |_| Error::fault("Выйти из VK не получилось. Попробуйте ещё раз");
+    let (tell, told) = std::sync::mpsc::channel();
+    // SAFETY: Tauri runs it on the thread of the window, which is alive there.
+    window.with_webview(move |view| drop(tell.send(unsafe { clear(&view.controller()) })))?;
+    told.recv().map_err(|_| Error::fault("Окно закрыто"))?.map_err(failed)?;
+    // A sign-out that only looks like one is worse than an error.
+    if window.cookies()?.is_empty() { Ok(()) } else { Err(failed(windows::core::Error::empty())) }
+}
+
+/// All at once: one by one Tauri loses the dot before the domain of a cookie, and Windows then finds nothing to delete.
+unsafe fn clear(controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
+    unsafe {
+        let view = controller.CoreWebView2()?;
+        view.cast::<ICoreWebView2_2>()?.CookieManager()?.DeleteAllCookies()?;
+        // The pages of VK keep keys in a storage of their own too.
+        for site in ["m.vk.ru", "vk.ru", "id.vk.ru", "login.vk.ru", "id.vk.com"] {
+            let what = HSTRING::from(format!(r#"{{"origin":"https://{site}","storageTypes":"all"}}"#));
+            view.CallDevToolsProtocolMethod(w!("Storage.clearDataForOrigin"), &what, None)?;
+        }
+        Ok(())
     }
-    Ok(())
 }

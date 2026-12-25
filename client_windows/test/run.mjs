@@ -66,6 +66,23 @@ const library = async () => {
 };
 const playing = (title) => until(`P.player.playing && P.player.track.title === ${JSON.stringify(title)}`);
 
+/** Places of the top strip that neither move the window nor are a control, by the rules of the drag script of Tauri. */
+const dead = () => run(`(() => {
+  const found = [];
+  for (const y of [4, 14, 26]) for (let x = 6; x < innerWidth - 4; x += 12) {
+    const first = document.elementFromPoint(x, y);
+    let good = false;
+    for (let node = first; node; node = node.parentElement) {
+      const drag = node.getAttribute('data-tauri-drag-region');
+      if (drag === null && !/^(BUTTON|INPUT|LABEL)$/.test(node.tagName)) continue;
+      good = drag === null || drag === 'deep' || node === first;
+      break;
+    }
+    if (!good) found.push(x + ',' + y + ' ' + (first.id || first.className || first.tagName));
+  }
+  return found.length ? found.length + ': ' + found.slice(0, 4).join(' | ') : '';
+})()`);
+
 const CHECKS = {
   async player() {
     await library();
@@ -217,7 +234,15 @@ const CHECKS = {
     await key('Escape', 27);
     check('and gives the page back, by its button and by Esc', (await asked('set_mini')) === '[{"on":true},{"on":false},{"on":true},{"on":false}]' && await run(`document.querySelector('#full').hidden && !document.body.classList.contains('mini')`), await asked('set_mini'));
 
+    check('the window moves by its top on a page', !(await dead()), await dead());
+    await click('#bar .now');
+    check('in the big player', !(await dead()), await dead());
+    await click('[aria-label="Свернуть плеер"]');
     await click('#more button', 'Настройки');
+    check('beside the settings', !(await dead()), await dead());
+    await size(860, 600);
+    check('and in a narrow window', !(await dead()), await dead());
+    await size(1200, 740);
     await run(`(() => { const line = document.querySelector('[aria-label="Прозрачность маленького плеера"]'); line.value = 40; line.dispatchEvent(new Event('input')); line.dispatchEvent(new Event('change')); })()`);
     await until(`S.state.settings.miniFade === 40 && calls.some(([name, args]) => name === 'change' && args.settings.miniFade === 40)`);
     check('the slider shows the transparency and takes it back', (await asked('fade')) === '[{"percent":40},{"percent":0}]', await asked('fade'));
