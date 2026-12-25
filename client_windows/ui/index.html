@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>MusicHub</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="glass.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div id="drag" data-tauri-drag-region></div>
+
+  <nav id="side" aria-label="Разделы">
+    <div class="brand" data-tauri-drag-region><img src="logo.png" alt=""><span>MusicHub</span></div>
+    <div id="services" role="group" aria-label="Сервис"></div>
+    <div id="pages"></div>
+    <div class="grow"></div>
+    <div id="more"></div>
+  </nav>
+
+  <div id="center">
+    <header>
+      <label class="search">
+        <svg class="icon"><use href="icons.svg#search"/></svg>
+        <input id="query" type="search" autocomplete="off" spellcheck="false" aria-label="Поиск">
+        <button id="clear" class="ghost" type="button" title="Очистить" hidden><svg class="icon"><use href="icons.svg#x"/></svg></button>
+      </label>
+      <div class="grow" data-tauri-drag-region></div>
+      <button id="profile" class="ghost" type="button" title="Аккаунты"><svg class="icon"><use href="icons.svg#circle-user-round"/></svg></button>
+    </header>
+    <main id="page" tabindex="-1"></main>
+    <section id="bar" aria-label="Плеер" hidden></section>
+  </div>
+
+  <aside id="settings" aria-label="Настройки" hidden></aside>
+  <section id="full" aria-label="Плеер на всё окно" hidden></section>
+
+  <div id="window">
+    <button type="button" id="minimize" title="Свернуть"><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+    <button type="button" id="maximize" title="Развернуть"><svg viewBox="0 0 12 12"><rect x="1.500" y="1.500" width="9" height="9" rx="1.500"/></svg></button>
+    <button type="button" id="close" title="Закрыть"><svg viewBox="0 0 12 12"><path d="M1.500 1.500l9 9m0-9l-9 9"/></svg></button>
+  </div>
+  <div id="toasts" role="status"></div>
+</body>
+</html>

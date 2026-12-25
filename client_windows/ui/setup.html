@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Установка MusicHub</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="glass.css">
+  <script type="module" src="setup.js"></script>
+</head>
+<body class="setup" data-tauri-drag-region="deep">
+  <canvas aria-hidden="true"></canvas>
+  <main id="place">
+    <img src="logo.png" alt="">
+    <h1>MusicHub</h1>
+    <p>VK, Яндекс Музыка и YouTube в одном окне</p>
+    <button id="go" class="main" type="button">Приступить к настройке</button>
+    <section class="group">
+      <button id="pick" class="link" type="button">Изменить путь установки</button>
+      <div id="folder"></div>
+      <hr>
+      <label class="set"><div>Создать ярлык на рабочем столе</div><input id="shortcut" class="switch" type="checkbox" role="switch" checked></label>
+    </section>
+    <p id="trouble" role="alert"></p>
+  </main>
+  <main id="accounts" hidden>
+    <img src="logo.png" alt="">
+    <h1>Войдите в сервисы</h1>
+    <p>Это можно сделать и потом, в настройках</p>
+    <div id="logins"></div>
+    <button id="done" type="button"></button>
+  </main>
+  <div id="window"><button type="button" id="close" title="Закрыть"><svg viewBox="0 0 12 12"><path d="M1.500 1.500l9 9m0-9l-9 9"/></svg></button></div>
+  <div id="toasts" role="status"></div>
+</body>
+</html>

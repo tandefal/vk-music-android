@@ -1,0 +1,6 @@
+{
+  "identifier": "small",
+  "description": "Окно установки и меню в трее",
+  "windows": ["setup", "tray"],
+  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-start-dragging"]
+}

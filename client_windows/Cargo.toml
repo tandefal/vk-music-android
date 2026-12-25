@@ -1,0 +1,45 @@
+[package]
+name = "musichub"
+version = "0.8.0"
+edition = "2024"
+description = "MusicHub для Windows: музыка VK, Яндекса и YouTube в одном окне"
+publish = false
+
+[features]
+# Для копии, на которой идут проверки: MUSICHUB_CARD=<адрес сетевой карты> ведёт YouTube мимо включённого VPN,
+# MUSICHUB_RELEASES=<адрес> ищет обновления не на GitHub
+checks = []
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+# custom-protocol встраивает папку ui в exe, поэтому сборка не требует tauri-cli
+tauri = { version = "2", features = ["custom-protocol", "tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+# native-tls на Windows — это Schannel: системные сертификаты и никаких сборок на C
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "gzip", "form", "socks", "system-proxy"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "net", "process"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+base64 = "0.22"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+aes = "0.8"
+cbc = { version = "0.1", features = ["std"] }
+roxmltree = "0.21"
+# та же версия, что у tauri
+windows = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Threading",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+strip = true
+panic = "abort"

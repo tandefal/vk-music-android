@@ -1,0 +1,234 @@
+/* «Жидкое стекло», the style of the Android app: panes of glass, lighter at the top and with a bright rim, over soft lights
+   in the accent colour and its neighbours. The places of things come from style.css. */
+:root[data-style="glass"] {
+  --bg: #111216;
+  --text: #f2f3f7;
+  --soft: #cdd1de;
+  --dim: #a7acbd;
+  --line: rgb(255 255 255 / .08);
+  --hover: rgb(255 255 255 / .07);
+  --raised: rgb(255 255 255 / .08);
+  --card: #1a1c24;
+  --row: color-mix(in srgb, var(--accent) 16%, transparent);
+  --drop: color-mix(in srgb, var(--accent) 18%, transparent);
+  --pane: linear-gradient(rgb(255 255 255 / .14), rgb(255 255 255 / .05));
+  --rim: inset 0 1px 0 rgb(255 255 255 / .2), inset 0 0 0 1px rgb(255 255 255 / .09);
+  --bubble: rgb(255 255 255 / .16);
+  --bubble-rim: inset 0 0 0 1px rgb(255 255 255 / .24);
+  /* The edge of a floating pane catches the light from above. */
+  --edge: linear-gradient(rgb(255 255 255 / .34), rgb(255 255 255 / .07));
+  /* Small letters over anything at all need the glass a little darker. */
+  --frost: color-mix(in srgb, var(--bg) 45%, transparent);
+  --light: 34%;
+  /* The accent as letters, bright enough on the lights. */
+  --ink: color-mix(in srgb, var(--accent) 66%, #fff);
+  --shade: rgb(0 0 0 / .22);
+
+  &[data-theme="light"] {
+    --bg: #f6f7fa;
+    --text: #15171c;
+    --soft: #3d4354;
+    --dim: #5b6275;
+    --line: rgb(0 0 0 / .08);
+    --hover: rgb(0 0 0 / .05);
+    --raised: rgb(255 255 255 / .7);
+    --card: #fff;
+    --pane: linear-gradient(rgb(255 255 255 / .8), rgb(255 255 255 / .5));
+    --rim: inset 0 1px 0 #fff, inset 0 0 0 1px rgb(0 0 0 / .07);
+    --bubble: #fff;
+    --bubble-rim: inset 0 0 0 1px rgb(0 0 0 / .06), 0 2px 8px rgb(0 0 0 / .07);
+    --edge: linear-gradient(#fff, rgb(0 0 0 / .1));
+    --light: 22%;
+    --ink: var(--accent);
+    --shade: rgb(255 255 255 / .4);
+  }
+
+  body {
+    --glow: color-mix(in srgb, var(--accent) var(--light), transparent);
+    background:
+      radial-gradient(circle 90vmin at 10% 8%, var(--glow), transparent),
+      radial-gradient(circle 90vmin at 95% 50%, hsl(from var(--glow) calc(h + 40) s l / alpha), transparent),
+      radial-gradient(circle 90vmin at 15% 95%, hsl(from var(--glow) calc(h - 50) s l / alpha), transparent),
+      var(--bg);
+  }
+  .icon { fill: currentColor; stroke: none; }
+
+  /* Panes */
+  .search, .quiet, .tabs, .choice, .group, .tile.new, .path .where, .path .ghost, .tools .square, .hero .turn button, #side { border: 0; background: var(--pane); box-shadow: var(--rim); }
+  .menu, .pop, dialog, #toasts > div, .table .names { border: 0; background: var(--pane), var(--frost); box-shadow: 0 14px 40px rgb(0 0 0 / .28); backdrop-filter: blur(24px) saturate(1.6); }
+  /* The bar is glass and nothing else: whatever goes under it shines through in its own colours. */
+  #bar { border: 0; background: var(--pane); box-shadow: 0 14px 40px rgb(0 0 0 / .3); backdrop-filter: blur(24px) saturate(1.8); }
+  :is(#bar, .menu, .pop, dialog, #toasts > div)::before { content: ""; position: absolute; inset: 0; padding: 1px; border-radius: inherit; background: var(--edge); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); pointer-events: none; }
+
+  #side { height: calc(100vh - 24px); margin: 12px 0 12px 12px; padding: 14px 12px 12px; border-radius: 28px; }
+  .brand { padding-left: 10px; }
+  #side button { height: 44px; padding: 0 16px; border-radius: 99px; }
+  #side button.on { background: var(--drop); color: var(--ink); }
+  #services { gap: 0; padding: 4px; border-radius: 99px; background: var(--pane); box-shadow: var(--rim); }
+  #side #services button { height: 40px; border: 0; }
+  #side #services button.on { background: var(--bubble); box-shadow: var(--bubble-rim); }
+  #services .icon { width: 24px; height: 24px; }
+  #more button:last-child { height: 38px; }
+
+  .search:focus-within { box-shadow: var(--rim), 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
+  .head h1 { font-weight: 650; }
+
+  /* Tabs: a lighter bubble of glass under the chosen one. */
+  .tabs, .choice { display: flex; gap: 0; width: fit-content; padding: 4px; border-radius: 99px; }
+  .tabs button, .choice button { justify-content: center; height: 38px; padding: 0 22px; border: 0; border-radius: 99px; color: var(--dim); font-size: 14px; }
+  .tabs button.on, .choice button.on { background: var(--bubble); box-shadow: var(--bubble-rim); color: var(--text); font-weight: 600; }
+  .tabs button.on::after { display: none; }
+  .tools .square { border-radius: 99px; }
+  .tools .square.on { background: var(--bubble); box-shadow: var(--bubble-rim); }
+
+  /* The Mix: its lights and lines, and the round button of the accent colour. */
+  .hero { border: 0; border-radius: 28px; background: var(--shade); box-shadow: var(--rim); color: var(--text); }
+  .hero h1 { font-size: 50px; letter-spacing: -.01em; }
+  .hero p { margin-bottom: 20px; color: var(--soft); font-size: 17px; }
+  .hero .main:not(.guest) { width: 76px; height: 76px; padding: 0; border-radius: 99px; transition: scale .25s cubic-bezier(.34, 1.8, .64, 1); }
+  .hero .main:not(.guest):active { scale: .88; }
+  .hero .main:not(.guest) span { display: none; }
+  .hero .main:not(.guest) .icon { width: 42px; height: 42px; }
+  .hero .turn button { color: var(--text); }
+  .dots button.on { width: 20px; background: var(--accent); }
+
+  .cover { border-radius: 16px; background: var(--card); color: var(--dim); }
+  .cover .icon { width: 42%; height: 42%; }
+  .tile { border-radius: 20px; background: linear-gradient(140deg, var(--accent), color-mix(in srgb, hsl(from var(--accent) calc(h + 40) s l), #000 25%)); }
+  .tile.vk { background: linear-gradient(140deg, #0077ff, #7b4dff, #b548c6); }
+  .tile.yandex { background: linear-gradient(140deg, #ff7a00, #ff3d6e, #b548c6); }
+  .tile.youtube { background: linear-gradient(140deg, #ff0033, #d5006d, #7b2ff7); }
+  .tile > .icon { color: #fff; }
+  .tile.new > .icon { color: var(--accent); }
+
+  .table .names { top: 0; height: 40px; margin-bottom: 6px; border-radius: 99px; padding: 0 20px 0 14px; color: var(--dim); font-weight: 500; box-shadow: var(--rim); }
+  .row { height: 58px; border-radius: 16px; contain-intrinsic-height: 58px; }
+  .row .cover { width: 44px; border-radius: 10px; }
+  .row .title { font-weight: 600; }
+  .row > .dimmer, .row > span { color: var(--dim); }
+  .row.playing .number { color: var(--accent); }
+  .row.short { height: 66px; }
+  .row.short .cover { width: 50px; }
+  /* The bars dance over the cover, and the pointer brings the button back. */
+  .row.playing .state .beat { display: flex; }
+  .row.playing .state .icon, .row.playing:hover .state .beat { display: none; }
+  .row.playing:hover .state .icon { display: block; }
+  .state .beat i { background: #fff; }
+  .row .heart.on, .big .heart.on, #bar .heart.on, .ghost.done, .ghost.on { color: var(--ink); }
+  .badge { border-radius: 99px; padding: 1px 8px 2px; background: var(--drop); color: var(--ink); }
+  .card .badge { background: rgb(11 13 20 / .7); color: #fff; }
+  .add { border: 0; background: var(--pane); box-shadow: var(--rim); }
+  .add.on { background: var(--accent); }
+  .group .row { margin-inline: -4px; }
+
+  .empty > .icon { width: 76px; height: 76px; padding: 20px; border-radius: 99px; background: var(--drop); color: var(--ink); }
+
+  /* Search groups and the groups of settings */
+  #page .group { margin-top: 14px; padding: 14px 10px 8px; border: 0; border-radius: 24px; }
+  #settings { border: 0; background: none; padding: 44px 0 0 12px; }
+  #settings h3 { padding-left: 16px; color: var(--ink); font-size: 14px; font-weight: 600; }
+  .box { gap: 20px; padding: 0; border: 0; background: none; }
+  .box > section + section { padding: 0; border: 0; }
+  #settings .group { padding: 6px 16px; border-radius: 28px; }
+  .set { min-height: 54px; }
+  .set .spot { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 99px; background: var(--drop); color: var(--ink); }
+  #settings .choice { width: 100%; }
+  #settings .choice button { flex: 1; padding: 0 8px; }
+  #settings .choice .icon { display: none; }
+  .accents { justify-content: space-between; gap: 0; padding: 2px 8px; }
+  .accents button { display: grid; place-items: center; width: 36px; height: 36px; box-shadow: none !important; }
+  .accents button.on .icon { display: block; width: 22px; height: 22px; color: var(--on-accent); }
+  .path .where { height: 44px; padding: 0 18px; border-radius: 99px; line-height: 44px; }
+  .path .ghost { width: 44px; height: 44px; border-radius: 99px; }
+  .switch { width: 50px; height: 30px; background: transparent; box-shadow: inset 0 0 0 2px var(--dim); }
+  .switch::after { inset: 8px auto auto 8px; width: 14px; height: 14px; background: var(--dim); transition: .15s; }
+  .switch:checked { background: var(--accent); box-shadow: none; }
+  .switch:checked::after { width: 22px; height: 22px; inset: 4px auto auto 4px; background: var(--on-accent); }
+
+  /* The mini player floats over the lists, which scroll out from under it. */
+  #bar { position: absolute; inset: auto 14px 12px; z-index: 5; height: 82px; margin: 0; border-radius: 26px; }
+  #center:has(#bar:not([hidden])) #page { padding-bottom: 116px; }
+  #toasts { bottom: 112px; }
+  #toasts > div { border-radius: 24px; color: var(--text); }
+  #toasts button:not(.main) { color: var(--ink); }
+  .update .spot { width: 40px; height: 40px; place-items: center; border-radius: 99px; background: var(--drop); color: var(--ink); }
+  .fading { padding: 0 16px; }
+  .now .cover { border-radius: 11px; }
+  #bar .round { width: 40px; height: 40px; }
+
+  /* Hills of light on the seek bar; the slider itself lies over them unseen. */
+  .wave { display: block; position: absolute; inset: auto 0 0; width: 100%; height: 34px; }
+  .slider { height: 26px; }
+  .slider input { position: absolute; inset: auto 0 0; width: 100%; height: 26px; opacity: 0; }
+  .slider:has(:focus-visible) { border-radius: 9px; outline: 2px solid var(--accent); outline-offset: 2px; }
+  #bar .middle { gap: 0; }
+  .big .slider { height: 34px; margin-top: 44px; }
+  .big .slider input { height: 34px; }
+  .big .wave { height: 76px; }
+  :is(.volume, .fading) input::-webkit-slider-thumb { background: var(--accent); }
+  input[type="range"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--accent) var(--done), color-mix(in srgb, var(--text) 20%, transparent) 0); }
+  .sound .bands input::-webkit-slider-runnable-track { background: linear-gradient(0deg, var(--accent) var(--done), color-mix(in srgb, var(--text) 20%, transparent) 0); }
+
+  /* The big player: the colour of the cover melts into the dark, the play button is white. */
+  #full { --bg: #111216; --card: #1a1c24; --dim: #a7acbd; --ink: color-mix(in srgb, var(--accent) 66%, #fff); --pane: linear-gradient(rgb(255 255 255 / .14), rgb(255 255 255 / .05)); --rim: inset 0 1px 0 rgb(255 255 255 / .2), inset 0 0 0 1px rgb(255 255 255 / .09); grid-template-columns: minmax(0, 1fr) 312px; background: var(--bg); }
+  #full .backdrop { inset: -160px; filter: blur(110px) saturate(1.25) brightness(.62); }
+  #full .backdrop::after { background: linear-gradient(rgb(17 18 22 / .05) 16%, #111216 84%); }
+  #full .queue { margin: 40px 12px 12px 0; padding: 14px 10px 10px; border: 0; border-radius: 28px; background: var(--pane); box-shadow: var(--rim); }
+  .ahead li { border-radius: 16px; }
+  .ahead li.on { background: var(--drop); }
+  .ahead .cover { border-radius: 10px; }
+  .beat i { background: var(--accent); }
+  .big canvas:not(.wave) { display: none; }
+  .big > .cover { border-radius: 24px; transition: scale .5s cubic-bezier(.34, 1.56, .64, 1); }
+  .big .round { width: 74px; height: 74px; background: #fff; color: #111216; }
+  .big .round .icon { width: 40px; height: 40px; }
+  .big .ghost .icon { width: 28px; height: 28px; }
+  .big .keys > div:nth-child(2) .ghost { width: 54px; height: 54px; }
+  .big .keys > div:nth-child(2) .ghost .icon { width: 36px; height: 36px; }
+  /* A mode that is on has a dot under it. */
+  .extra .ghost, .extra.ghost { position: relative; }
+  .extra .ghost.on::before, .extra.ghost.on::before { content: ""; position: absolute; bottom: 2px; width: 4px; height: 4px; border-radius: 9px; background: var(--accent); }
+  .words-of-song.timed p { padding: 6px 0; color: #fff; font-weight: 600; opacity: calc(.75 - .16 * var(--away, 2)); filter: blur(calc(1.4px * var(--away, 0))); transition: opacity .5s, filter .5s; }
+  .words-of-song.timed p.on { opacity: 1; font-weight: 600; }
+  .words-of-song.timed.held p { opacity: .6; filter: none; }
+}
+
+:root[data-style="glass"] body.paused .big > .cover { scale: .9; }
+:root[data-style="glass"] body.mini {
+  & .big > .cover { scale: 1; }
+  & .big .slider { margin: 6px 0 -5px; height: 26px; }
+  & .big .seek { gap: 0; }
+  & .big .ghost .icon { width: 22px; height: 22px; }
+  & .big .wave { height: 34px; }
+  & .big .round { width: 40px; height: 40px; }
+  & .big .round .icon { width: 24px; height: 24px; }
+  & .big .keys > div:nth-child(2) .ghost { width: 34px; height: 34px; }
+  & .big .keys > div:nth-child(2) .ghost .icon { width: 26px; height: 26px; }
+}
+@media (width < 1000px) {
+  :root[data-style="glass"] {
+    #full { grid-template-columns: minmax(0, 1fr) 248px; }
+    #settings { background: var(--card); }
+    .big .keys > div:nth-child(2) .ghost { width: 40px; }
+    .big .round { width: 60px; height: 60px; }
+  }
+}
+@media (width < 960px) {
+  :root[data-style="glass"] {
+    #side { padding-inline: 8px; }
+    #services { border-radius: 30px; }
+  }
+}
+/* Nothing of the app is under the menu of the tray, so its window brings the lights along. */
+:root[data-style="glass"] body.tray {
+  background: none;
+  & .menu { background: var(--pane), radial-gradient(circle at 0 0, var(--glow), transparent 75%), radial-gradient(circle at 100% 100%, hsl(from var(--glow) calc(h - 50) s l / alpha), transparent 75%), var(--bg); backdrop-filter: none; }
+}
+:root[data-style="glass"] body.setup {
+  /* The lights of the Mix stand at the right of its picture, and here they belong behind the cat. */
+  & canvas { inset: 14px auto auto -214px; width: 740px; mask: none; opacity: .9; }
+  & h1 { color: var(--text); }
+  & h1 + p, & #close { color: var(--soft); }
+  & .group { border-radius: 26px; background: var(--pane); box-shadow: var(--rim); }
+  & .link { color: var(--ink); }
+}

@@ -1,8 +1,12 @@
 # MusicHub
 
-«MusicHub» — неофициальное приложение для Android. В нём можно слушать музыку ВКонтакте, а с включёнными модулями — Яндекс Музыку и YouTube, управлять своей коллекцией и сохранять треки для прослушивания без интернета.
+«MusicHub» — неофициальное приложение для Android и Windows. В нём можно слушать музыку ВКонтакте, а с включёнными модулями — Яндекс Музыку и YouTube, управлять своей коллекцией и сохранять треки для прослушивания без интернета.
 
 **[Скачать APK](https://github.com/tandefal/vk-music-android/releases/latest/download/vk-music.apk)** · Android 8.0 и новее
+
+**[Скачать для Windows](https://github.com/tandefal/vk-music-android/releases/latest/download/MusicHub.exe)** · Windows 10 и 11
+
+Ниже описана версия для Android, о версии для Windows рассказывает [её README](client_windows/README.md).
 
 ## Скриншоты
 

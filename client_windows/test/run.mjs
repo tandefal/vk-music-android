@@ -1,0 +1,323 @@
+/** Checks the interface in a headless browser with a fake core: `./build.sh ui`. `pictures` as an argument also takes shots
+ *  of the main screens into dist/pictures. */
+import { spawn } from 'node:child_process';
+import { globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname } from 'node:path';
+import { connect, wait } from './cdp.mjs';
+
+const UI = new URL('../ui/', import.meta.url);
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.wav': 'audio/wav' };
+
+/** Twenty seconds of a tone. */
+function sound() {
+  const rate = 8000;
+  const samples = rate * 20;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF    WAVEfmt ', 0);
+  wav.writeUInt32LE(36 + samples * 2, 4);
+  [[16, 4], [1, 2], [1, 2], [rate, 4], [rate * 2, 4], [2, 2], [16, 2]].reduce((at, [value, size]) => wav.writeUIntLE(value, at, size), 16);
+  wav.write('data', 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  for (let at = 0; at < samples; at++) wav.writeInt16LE(Math.sin((at / rate) * 2 * Math.PI * 220) * 9000, 44 + at * 2);
+  return wav;
+}
+
+const wav = sound();
+const server = createServer((request, response) => {
+  const path = new URL(request.url, 'http://ui').pathname;
+  let body;
+  try {
+    body = path === '/sound.wav' ? wav : path === '/core.js' ? readFileSync(new URL('core.js', import.meta.url)) : readFileSync(new URL(`.${path === '/' ? '/index.html' : path}`, UI));
+  } catch {
+    return response.writeHead(404).end();
+  }
+  if (path === '/' || path.endsWith('.html')) body = body.toString().replace('<link', '<script src="/core.js"></script><link');
+  const range = /bytes=(\d+)-/.exec(request.headers.range ?? '');
+  const headers = { 'Content-Type': TYPES[extname(path)] ?? 'text/html', 'Accept-Ranges': 'bytes' };
+  if (range) response.writeHead(206, { ...headers, 'Content-Range': `bytes ${range[1]}-${body.length - 1}/${body.length}` }).end(body.subarray(Number(range[1])));
+  else response.writeHead(200, headers).end(body);
+}).listen(8080);
+
+const [browser] = globSync('/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell');
+const chrome = spawn(browser, ['--no-sandbox', '--remote-debugging-port=9333', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required', '--window-size=1200,740', 'about:blank'], { stdio: 'ignore' });
+const page = await connect(9333);
+// The smoke of the main page is heavy without a video card, and stands still for those who asked for less motion.
+await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+
+let failed = 0;
+const check = (name, good, found = '') => {
+  if (!good) failed++;
+  console.log(good ? '  ok ' : ' BAD ', name, good ? '' : found);
+};
+const { run, until, click, key, type } = page;
+const rows = () => run(`document.querySelectorAll('.row').length`);
+const size = (width, height) => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+const menu = (name) => click('#pages button', name);
+const look = (text) => run(`document.querySelector('#page').innerText`).then((all) => all.includes(text));
+const open = async (search = '') => {
+  await page.send('Page.navigate', { url: `http://127.0.0.1:8080/${search}` });
+  await until(`!!document.querySelector('#page')?.childElementCount`);
+  await run(`Promise.all([import('/player.js'), import('/store.js')]).then(([player, store]) => { window.P = player; window.S = store; })`);
+};
+const library = async () => {
+  await menu('Моя музыка');
+  await until(`document.querySelectorAll('.row').length > 50`);
+};
+const playing = (title) => until(`P.player.playing && P.player.track.title === ${JSON.stringify(title)}`);
+
+const CHECKS = {
+  async player() {
+    await library();
+    await click('.row', 'Новый день');
+    await playing('Новый день');
+    check('a row plays, and its list becomes the queue', await run(`P.player.queue.length === 200 && document.querySelector('.row.playing').innerText.includes('Новый день')`));
+    await click('.row', 'Новый день');
+    check('the second click pauses', !(await run(`P.player.playing`)));
+    await click('#bar .round');
+    await click('#bar [aria-label="Следующий трек"]');
+    await playing('Там, где свет');
+    await run(`P.jump(4), P.seek(9000)`);
+    await playing('Путь домой');
+    check('a seek while the track opens is kept', (await run(`P.player.position`)) >= 9000);
+    await run(`P.toggleShuffle()`);
+    check('shuffle keeps every track and does not touch the past', await run(`P.player.track.title === 'Путь домой' && P.player.queue.length === 200 && new Set(P.player.queue.map((track) => track.key)).size === 200 && P.player.queue[0].title === 'Вечное лето' && P.player.queue.some((track, at) => track.key !== S.list('vk', 'collection').tracks[at].key)`));
+    await run(`P.toggleShuffle()`);
+    check('without it the order returns', await run(`P.player.queue[P.player.at + 1].title === 'Далеко'`));
+    await run(`window.brokenKey = P.player.queue[21].key; P.jump(20)`);
+    await until(`P.player.playing`);
+    await run(`P.seek(P.player.duration - 24000)`);
+    await until(`P.player.at === 22 && P.player.playing`).then(() => check('a track that does not open is passed over', true), () => check('a track that does not open is passed over', false));
+    await run(`P.jump(199)`);
+    await until(`P.player.playing`);
+    await run(`P.next(true)`);
+    await until(`P.player.queue.length === 500 && P.player.at === 200 && P.player.playing`);
+    check('the queue goes on with the next page of the list', true);
+    await run(`P.jump(499)`);
+    await until(`P.player.playing`);
+    await run(`P.next(true)`);
+    check('and stops at its end', !(await run(`P.player.playing`)));
+    await run(`P.jump(1)`);
+    await playing('Город за окном');
+    await run(`P.toggle(), P.seek(5000)`);
+    await open();
+    check('the next start remembers the track and its place', await run(`P.player.track?.title === 'Город за окном' && P.player.position === 5000 && !P.player.playing`), await run(`P.player.position`));
+    await click('#bar .round');
+    await until(`P.player.playing && P.player.position >= 5000`);
+  },
+
+  async lists() {
+    await library();
+    await click('.row:nth-child(2) .heart');
+    check('a heart is taken back', await run(`!S.isLiked({ key: '1_2' }) && calls.some(([name, args]) => name === 'like' && !args.add && args.copy === '1_2')`));
+    await click('.row:nth-child(1) [aria-label="Скачать"]');
+    await until(`!!document.querySelector('.row .ring')`);
+    await until(`!!document.querySelector('.row:nth-child(1) [aria-label="Скачано"]')`);
+    check('saving shows its progress and its end', true);
+    await click('#query');
+    await type('ещё трек 29');
+    // 29, 129, 229 and 290 to 299.
+    await until(`document.querySelectorAll('.row').length === 13`).then(() => check('the filter reaches pages that were not loaded', true), async () => check('the filter reaches pages that were not loaded', false, await rows()));
+    await click('#clear');
+    await wait(300);
+    await click('.tools .quiet');
+    await click('.menu button', 'По названию');
+    await until(`document.querySelector('.row').innerText.includes('Ау')`);
+    check('sorting works', await look('без цензуры'));
+    await menu('Главная');
+    await click('#query');
+    await type('ночь');
+    await until(`document.querySelectorAll('.group .row').length === 6`);
+    check('the search asks all services by itself', true);
+    await click('#query');
+    await key('a', 65, 2);
+    await type('страницы');
+    await key('Enter', 13);
+    await click('.tabs button', 'YouTube');
+    await until(`document.querySelectorAll('.row').length >= 40`);
+    for (let turn = 0; turn < 40 && (await rows()) < 100; turn++) {
+      await run(`document.querySelector('#page').scrollTop = 1e6`);
+      await wait(100);
+    }
+    check('scrolling brings every page once', (await rows()) === 100, await rows());
+    await click('#clear');
+    await wait(100);
+    check('clearing the search returns to where it began', await run(`!!document.querySelector('.hero')`));
+  },
+
+  async playlists() {
+    await library();
+    await click('.tile.new');
+    await key('a', 65, 2);
+    await type('Проверка');
+    await key('Enter', 13);
+    await until(`document.querySelector('.album h1')?.innerText === 'Проверка'`);
+    await library();
+    await click('.row:nth-child(2) [aria-label="Ещё"]');
+    await click('.menu button', 'Добавить в плейлист');
+    await click('.menu button', 'Проверка');
+    check('a track goes into a playlist', await run(`S.state.playlists[0].tracks.length === 1 && JSON.parse(sessionStorage.playlists)[0].title === 'Проверка'`));
+    await click('.tile', 'Проверка');
+    await click('.row', '', 'right');
+    await click('.menu button', 'Убрать из плейлиста');
+    check('and out of it', await look('В плейлисте пока пусто'));
+  },
+
+  async settings() {
+    await click('#more button', 'Настройки');
+    const before = await run(`calls.length`);
+    await click('[aria-label="Офлайн-режим"]');
+    await library().catch(() => {});
+    check('offline asks no service', await run(`!calls.slice(${before}).some(([name]) => ['list', 'playlists', 'account'].includes(name))`));
+    check('and explains itself', await look('Включён офлайн-режим'));
+    await click('[aria-label="Офлайн-режим"]');
+    await until(`document.querySelectorAll('.row').length > 50`);
+    await click('#settings [aria-label="Яндекс Музыка"]');
+    await until(`document.querySelectorAll('#services button').length === 2`).then(() => check('a service that is off leaves the menu', true), () => check('a service that is off leaves the menu', false));
+    await click('.choice button', 'Светлая');
+    check('the light scheme', await run(`document.documentElement.dataset.theme === 'light' && JSON.parse(localStorage.look).theme === 'light'`));
+    const looks = () => run(`(({ dataset, style }) => [dataset.style, style.getPropertyValue('--accent'), ...new Set([...document.querySelectorAll('use')].map((use) => use.getAttribute('href').split('#')[0]))].join())(document.documentElement)`);
+    check('glass is the first theme', (await looks()) === 'glass,#2f6fe8,icons-glass.svg', await looks());
+    await click('.accents [title="Бирюзовый"]');
+    await click('.choice button', 'Неон');
+    check('the other theme has its own icons and accent', (await looks()) === 'neon,#7b5cfe,icons.svg', await looks());
+    await click('.choice button', 'Жидкое стекло');
+    check('and each remembers its accent', (await looks()) === 'glass,#00838f,icons-glass.svg', await looks());
+    const names = `Promise.all(['icons.svg', 'icons-glass.svg'].map((file) => fetch(file).then((answer) => answer.text()).then((text) => new Set([...text.matchAll(/symbol id="([^"]+)"/g)].map((found) => found[1])))))`;
+    check('every icon on the screen is in both sets', await run(`${names}.then((sets) => [...document.querySelectorAll('use')].every((use) => sets.every((set) => set.has(use.getAttribute('href').split('#')[1]))))`));
+  },
+
+  /** The small player, the update and the sign-ins: what the page asks of the core. */
+  async shell() {
+    const asked = (name) => run(`JSON.stringify(calls.filter(([call]) => call === '${name}').map(([, args]) => args))`);
+    check('the services stand over the pages as icons', await run(`(([services, pages]) => services.bottom <= pages.top)(['#services', '#pages'].map((id) => document.querySelector(id).getBoundingClientRect())) && [...document.querySelectorAll('#services button')].every((button) => !button.innerText && button.ariaLabel)`));
+    await until(`S.state.accounts.vk === 'Иван Иванов'`);
+    await run(`S.change({ offline: true })`);
+    await run(`S.change({ offline: false })`);
+    await click('#profile');
+    check('after offline the sign-ins are known again', await run(`document.querySelector('.menu').innerText`).then((text) => text.includes('Иван Иванов') && text.includes('YouTube: вход не выполнен')), await run(`document.querySelector('.menu').innerText`));
+    await key('Escape', 27);
+
+    await library();
+    await click('.row', 'Ау');
+    await playing('Ау');
+    check('the tray hears of the music', (await asked('report')).endsWith('{"playing":true}]'), await asked('report'));
+    await run(`tell('toggle')`);
+    await until(`!P.player.playing`);
+    await until(`calls.findLast(([name]) => name === 'report')[1].playing === false`).then(() => check('and pauses it', true), () => check('and pauses it', false));
+    await click('#bar [aria-label="Маленький плеер поверх окон"]');
+    for (const [width, height] of [[360, 156], [440, 156], [700, 300]]) {
+      await size(width, height);
+      const cut = await run(`[...document.querySelectorAll('#full button, #full h1, #full .by, .big .cover, .big .seek, .grip')].filter((node) => node.getClientRects().length).filter((node) => { const box = node.getBoundingClientRect(); return box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight; }).map((node) => node.className || node.tagName).join()`);
+      check(`the small player fits into ${width}×${height}`, !cut, cut);
+    }
+    await size(1200, 740);
+    await click('[aria-label="Вернуть большое окно"]');
+    await click('#bar [aria-label="Маленький плеер поверх окон"]');
+    await key('Escape', 27);
+    check('and gives the page back, by its button and by Esc', (await asked('set_mini')) === '[{"on":true},{"on":false},{"on":true},{"on":false}]' && await run(`document.querySelector('#full').hidden && !document.body.classList.contains('mini')`), await asked('set_mini'));
+
+    await click('#more button', 'Настройки');
+    await run(`(() => { const line = document.querySelector('[aria-label="Прозрачность маленького плеера"]'); line.value = 40; line.dispatchEvent(new Event('input')); line.dispatchEvent(new Event('change')); })()`);
+    await until(`S.state.settings.miniFade === 40 && calls.some(([name, args]) => name === 'change' && args.settings.miniFade === 40)`);
+    check('the slider shows the transparency and takes it back', (await asked('fade')) === '[{"percent":40},{"percent":0}]', await asked('fade'));
+
+    check('without a new version there is no card', await run(`!document.querySelector('.update')`));
+    await click('button.set', 'Проверить обновление');
+    await until(`document.querySelector('#toasts').innerText.includes('Обновлений нет')`);
+    await run(`window.newer = '9.1.0'`);
+    await click('button.set', 'Проверить обновление');
+    await click('button.set', 'Скачать обновление 9.1.0');
+    await until(`document.querySelector('.update')?.innerText.includes('Версия 9.1.0')`);
+    await click('.update .main');
+    await until(`calls.some(([name]) => name === 'restart')`).then(() => check('a new version is found, downloaded and started', true), () => check('a new version is found, downloaded and started', false));
+  },
+
+  async windows() {
+    const names = () => run(`[...document.querySelectorAll('.menu > *')].map((node) => node.innerText || '-').join()`);
+    await page.send('Page.navigate', { url: 'http://127.0.0.1:8080/tray.html' });
+    await until(`document.querySelectorAll('.menu button').length === 3`);
+    check('the menu of the tray', (await names()) === 'Открыть,-,Пауза,-,Выход', await names());
+    await run(`tell('playing', false)`);
+    check('it knows of a pause', (await names()) === 'Открыть,-,Продолжить,-,Выход', await names());
+    await key('ArrowDown', 40);
+    await key('ArrowDown', 40);
+    await key('Enter', 13);
+    check('and works from the keyboard', await run(`JSON.stringify(calls.at(-1)) === '["choose",{"choice":"toggle"}]'`), await run(`JSON.stringify(calls.at(-1))`));
+
+    await page.send('Page.navigate', { url: 'http://127.0.0.1:8080/setup.html' });
+    await until(`document.querySelector('#folder')?.innerText.includes('Roaming')`);
+    check('the installer names the whole path', await run(`document.querySelector('#folder').innerText === 'C:\\\\Users\\\\User\\\\AppData\\\\Roaming\\\\MusicHub'`), await run(`document.querySelector('#folder').innerText`));
+    await click('#pick');
+    await click('#shortcut');
+    await click('#go');
+    await until(`document.querySelector('#trouble').innerText.includes('Выберите другую')`);
+    check('it tells how much room it takes', await run(`document.querySelector('#pick').innerText`) === 'Изменить путь установки (требуется 19 МБ)', await run(`document.querySelector('#pick').innerText`));
+    check('it takes another folder and explains a refusal', await run(`JSON.stringify(calls.find(([name]) => name === 'install')[1]) === JSON.stringify({ folder: 'D:\\\\Программы\\\\MusicHub', shortcut: false, agent: navigator.userAgent }) && !document.querySelector('#go').disabled`), await run(`JSON.stringify(calls.at(-1))`));
+    await click('#shortcut');
+    await click('#go');
+    await until(`!document.querySelector('#accounts').hidden && document.querySelectorAll('#logins .main').length === 1`);
+    check('then it offers the sign-ins and knows who is signed in', await run(`document.querySelector('#logins').innerText`).then((text) => ['VK Музыка', 'Иван Иванов', 'ivan · Плюс активен', 'YouTube Music', 'Войти'].every((part) => text.includes(part))), await run(`document.querySelector('#logins').innerText`));
+    await click('#logins .main');
+    await until(`!document.querySelector('#logins .main')`);
+    await click('#done');
+    check('and starts the app from its folder', await run(`calls.at(-1)[0] === 'finish' && calls.at(-1)[1].folder.startsWith('D:') && document.querySelector('#done').innerText === 'Готово'`), await run(`JSON.stringify(calls.at(-1))`));
+    await page.send('Page.navigate', { url: 'http://127.0.0.1:8080/setup.html?guest' });
+    await until(`document.querySelector('#pick')?.innerText.includes('МБ')`);
+    await click('#go');
+    await until(`document.querySelectorAll('#logins .main').length === 3`);
+    check('a new user may pass them over', await run(`document.querySelector('#done').innerText`) === 'Пропустить', await run(`document.querySelector('#done').innerText`));
+  },
+
+  async guest() {
+    await open('?guest');
+    await until(`document.querySelector('.hero .main').innerText.includes('Войти')`);
+    await menu('Моя музыка');
+    await until(`document.querySelector('#page').innerText.includes('Войдите в VK')`);
+    await wait(500);
+    check('a refusal is not asked about again and again', await run(`calls.filter(([name]) => name === 'playlists').length <= 1 && calls.filter(([name, args]) => name === 'list' && args.source === 'collection').length === 1`));
+  },
+};
+
+async function pictures() {
+  const folder = new URL('../dist/pictures/', import.meta.url);
+  mkdirSync(folder, { recursive: true });
+  for (const style of ['glass', 'neon']) for (const theme of ['dark', 'light']) {
+    const shot = async (name) => writeFileSync(new URL(`${style}-${theme}-${name}.png`, folder), await page.picture());
+    await run(`localStorage.look = JSON.stringify({ style: '${style}', theme: '${theme}' })`);
+    await open();
+    await wait(500);
+    await shot('home');
+    await library();
+    await click('.row', 'Новый день');
+    await playing('Новый день');
+    await wait(400);
+    await shot('library');
+    await click('#bar .now');
+    await wait(900);
+    await shot('player');
+    await click('[aria-label="Свернуть плеер"]');
+    await menu('Главная');
+    await click('#more button', 'Настройки');
+    await click('#query');
+    await type('ночь');
+    await until(`document.querySelectorAll('.group .row').length === 6`);
+    await wait(200);
+    await shot('search');
+  }
+}
+
+const limit = setTimeout(() => { console.log('too long'); process.exit(1); }, 100_000);
+for (const [name, checks] of Object.entries(process.argv.includes('pictures') ? { pictures } : CHECKS)) {
+  console.log(name);
+  await open();
+  await run(`localStorage.clear(), sessionStorage.clear()`);
+  await open();
+  await checks().catch((error) => check(name, false, error.message));
+}
+clearTimeout(limit);
+for (const line of page.log) check('the console is clean', false, line);
+console.log(failed ? `${failed} failed` : 'all passed');
+chrome.kill();
+server.close();
+process.exit(failed ? 1 : 0);

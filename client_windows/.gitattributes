@@ -1,0 +1,5 @@
+# С CRLF скрипт не запустится, а список стратегий не совпадёт со скачанным
+*.sh text eol=lf
+*.list text eol=lf
+*.exe binary
+*.ico binary
