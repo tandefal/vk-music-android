@@ -12,6 +12,8 @@ import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
@@ -155,7 +157,9 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     /** Outlives [work], so the place saved while the service closes still reaches the disk; one write at a time, in order. */
     private val saves = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
     /** The originals of censored tracks, which play instead of the audio of the service. */
-    val originals by lazy { OriginalsBase(File(cacheDir, "originals"), work) }
+    val originals by lazy { OriginalsBase(File(cacheDir, "originals"), work, ::replaceDownloads) }
+    /** Keys of the downloads whose audio is being replaced with the original. */
+    private val replacing = mutableSetOf<String>()
     private val yandex by lazy { YandexMusic(applicationContext, work) { originals.tracks } }
     private val youtube by lazy { YouTubeMusic(applicationContext, work) }
 
@@ -173,7 +177,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         override fun run() {
             val owner = mediaSession ?: return
             val playing = player.state
-            if (autoDownload && player.isPlaying) autoSave()
+            if (player.isPlaying) autoSave()
             if (player.isPlaying) prefetch()
             // Until its length is known a track has not started, and the place saved before stays.
             val place = playing?.takeIf { it.durationMs != null }
@@ -276,32 +280,71 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     }
 
     private fun autoSave() {
-        val track = online?.takeIf { it.source in keptLists } ?: return
         // The save waits until the stream has fetched the whole track and then copies it from the stream cache.
-        if (saving != null || removedIndex != null || SystemClock.elapsedRealtime() < retrySaveAt || !player.streamLoaded) return
-        saveTrack(track.row, quiet = true)
+        if (saving != null || SystemClock.elapsedRealtime() < retrySaveAt || !player.streamLoaded) return
+        val track = online
+        val copy = playingCopy()
+        if (copy != null) {
+            if (copy.original || player.state?.original != true) return
+            retrySaveAt = SystemClock.elapsedRealtime() + 15_000
+            work.launch { replaceCensored(copy) }
+        } else if (autoDownload && track != null && track.source in keptLists && removedIndex == null) saveTrack(track.row, quiet = true)
     }
 
-    /** A censored copy does not count while the original plays: auto-download puts the original in its place. */
-    private fun isSaved(row: MusicRow) = favorites.any { it.matches(row) && (it.original || player.streamOf(row)?.original != true) }
+    /** The download of the playing track. */
+    private fun playingCopy(): OfflineTrack? = player.track ?: online?.let { playing -> favorites.firstOrNull { it.matches(playing.row) } }
+
+    /**
+     * Downloads saved with the censorship become originals by themselves. All of them take hundreds of megabytes, so not over
+     * mobile internet: there only the one that plays is replaced.
+     */
+    private suspend fun replaceDownloads() {
+        libraryStartup.join()
+        for (key in favorites.map { it.key }) favorites.firstOrNull { it.key == key }?.let { replaceCensored(it, overMobile = false) }
+    }
+
+    private suspend fun replaceCensored(track: OfflineTrack, overMobile: Boolean = true) {
+        if (track.original || !replacing.add(track.key)) return
+        try {
+            val original = originals.find(track.row) { track.durationMs(applicationContext) } ?: return
+            if (!overMobile && mobileInternet()) return
+            val source = originals.stream(original) ?: return
+            library.replace(track, { audio -> copyStream(applicationContext, track.key, source, audio, 300_000_000) }) { replaced ->
+                favorites = favorites.map { if (it.key == track.key) replaced else it }
+                if (player.track?.key == track.key) player.replace(replaced)
+            }
+            originals.words(original)?.let { library.setLyrics(track, it) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The censored copy stays and is tried again in a quarter of an hour.
+        } finally {
+            replacing -= track.key
+        }
+    }
+
+    /** A VPN tells the network under it as well. */
+    private fun mobileInternet(): Boolean {
+        val networks = getSystemService(ConnectivityManager::class.java)
+        return networks.getNetworkCapabilities(networks.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+    }
 
     fun saveTrack(row: MusicRow, quiet: Boolean = false) {
         if (row.service == MusicService.VK && session == null) return
-        if (saving != null || isSaved(row)) return
+        if (saving != null || favorites.any { it.matches(row) }) return
         saving = row.key
         if (!quiet) offlineNotice = null
         work.launch {
             try {
                 libraryStartup.join()
-                if (isSaved(row)) return@launch
+                if (favorites.any { it.matches(row) }) return@launch
                 // The playing link is reused only when everything is cached: a part still missing may need a fresh link.
                 val source = player.streamOf(row)?.takeIf { player.streamLoaded } ?: stream(row)
                 val saved = library.save(row, saveFolder, source.original) { audio, cover ->
                     download(row, source, audio, cover)
                 }
                 // A file deleted in the user's folder leaves its name, and with it its link, to the next one.
-                val (censored, others) = favorites.filter { saved.external == null || it.external != saved.external }.partition { it.matches(row) }
-                favorites = listOf(saved) + others
+                favorites = listOf(saved) + favorites.filter { saved.external == null || it.external != saved.external }
                 // The words come along; a track whose words did not load is saved all the same.
                 work.launch {
                     try {
@@ -312,7 +355,6 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                     }
                 }
                 if (!quiet) offlineNotice = "\u0422\u0440\u0435\u043a \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u0432 \u00ab\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0438\u00bb"
-                censored.forEach { library.remove(it) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -334,7 +376,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         if (kept != null && saved.original) return kept
         val module = module(row.service)
         // The words kept with a censored copy are censored too.
-        val words = originals.words(row) ?: kept
+        val original = originals.find(row) { row.durationMs ?: saved?.durationMs(applicationContext) }
+        val words = original?.let { originals.words(it) } ?: kept
             ?: if (module != null) module.lyrics(row) else (session ?: throw IOException("VK session is closed")).lyrics(row)
         if (saved != null && words != null) try {
             library.setLyrics(saved, words)
@@ -363,8 +406,19 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         if (skip == 0) skipped = 0
         offlineNotice = null
         startMediaControls()
-        player.play(track, startAt = startAt)
         played += track.key
+        retrySaveAt = 0L
+        if (track.original || !originals.mayHave(track.row)) return player.play(track, startAt = startAt)
+        // A download saved with the censorship waits a moment for the answer whether its original can play instead.
+        player.announce(track)
+        playWhenReady = true
+        playbackJob = work.launch {
+            val original = originals.find(track.row) { track.durationMs(applicationContext) }
+            val source = original?.let { originals.stream(it) }
+            // Its file can have got the original meanwhile.
+            val now = player.track ?: return@launch
+            player.play(now, start = playWhenReady, startAt = startAt, source = source.takeUnless { now.original })
+        }
     }
 
     /** [page] is the list Android Auto showed: the car's lists are not kept in the screen's cache. */
@@ -453,11 +507,11 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                     saved == null -> prepared?.second ?: stream(track.row, progress)
                     saved.original -> null
                     // A censored copy plays only while the original is out of reach.
-                    else -> originals.stream(track.row)
+                    else -> originalStream(track.row)
                 }
                 ensureActive()
                 if (stream != null) {
-                    player.stream(track.row, stream, playWhenReady, whole = autoDownload && track.source in keptLists, startAt = startAt, progress = progress)
+                    player.stream(track.row, stream, playWhenReady, whole = saved != null || autoDownload && track.source in keptLists, startAt = startAt, progress = progress)
                 } else if (saved != null) {
                     player.play(saved, coverUrl = track.row.cover, start = playWhenReady, startAt = startAt)
                 }
@@ -537,7 +591,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val state = player.state ?: return
         val duration = state.durationMs ?: return
         val playing = online
-        val row = playing?.row ?: player.track?.let { MusicRow(it.key, 0, it.title, it.artist, "", trackId = it.trackId) } ?: return
+        val row = playing?.row ?: player.track?.row ?: return
         var rows = if (playing != null) onlineQueue else emptyList()
         var at = rows.indexOfFirst { it.sameRecording(row) }
         if (at < 0) {
@@ -776,14 +830,14 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
 
     /** A stream the network cut off continues from its place with a fresh link, a few times per track at most. */
     private fun streamLost(): Boolean {
-        val track = online ?: return false
         if (recovery?.isActive == true) return true
         val position = player.position().toLong()
         // The original was playing instead of a censored copy on the phone, which goes on without the network.
-        favorites.firstOrNull { it.matches(track.row) }?.let { saved ->
-            player.play(saved, coverUrl = track.row.cover, start = player.state?.playing == true, startAt = position)
+        playingCopy()?.let { saved ->
+            player.play(saved, coverUrl = online?.row?.cover, start = player.state?.playing == true, startAt = position)
             return true
         }
+        val track = online ?: return false
         // Playing on for a while after the last loss means the connection came back.
         if (position - lostAt > 10_000) recoveries = 0
         lostAt = position
@@ -852,7 +906,9 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         module(service)?.loadQueuePage(MusicListKey(source, query), cursor)
             ?: (session ?: throw IOException("VK session is closed")).loadQueuePage(MusicListKey.of(source, query), cursor)
 
-    private suspend fun stream(row: MusicRow, progress: YouTubeConnectionProgress? = null): VkStream = originals.stream(row)
+    private suspend fun originalStream(row: MusicRow): VkStream? = originals.find(row)?.let { originals.stream(it) }
+
+    private suspend fun stream(row: MusicRow, progress: YouTubeConnectionProgress? = null): VkStream = originalStream(row)
         ?: if (row.service == MusicService.YOUTUBE && progress != null) youtube.stream(row, progress) else module(row.service)?.stream(row) ?: (session ?: throw IOException("VK session is closed")).stream(row)
 
     /** Copies what the stream has cached and downloads only the rest; returns the duration the file must have, 0 for any. */
@@ -902,7 +958,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     }
 
     fun removeOffline(tracks: List<OfflineTrack>) {
-        val removing = tracks.filter { it in favorites }
+        // By the key: a download can have got its original since the screen showed it.
+        val removing = favorites.filter { saved -> tracks.any { it.key == saved.key } }
         if (removing.isEmpty()) return
         if (player.track in removing) stopProbe()
         // Deleting an offline copy must not save it again while its stream is playing.

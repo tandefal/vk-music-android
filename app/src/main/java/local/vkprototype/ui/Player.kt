@@ -120,8 +120,7 @@ internal fun MiniPlayer(
                     label = "mini-title",
                 ) { (title, artist) ->
                     Column {
-                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold)
+                        TrackTitle(title, player.original)
                         if (artist.isNotBlank()) {
                             Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -350,7 +349,6 @@ internal fun FullPlayer(
     pulse: () -> Float,
     service: MusicService? = null,
     from: String? = null,
-    uncensored: Boolean = false,
     lyrics: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -383,8 +381,7 @@ internal fun FullPlayer(
                 IconButton(onClick = onClose) { Icon(AppIcons.KeyboardArrowDown, "Свернуть плеер", Modifier.size(32.dp)) }
                 // Under the heading: the service and the list the track plays from, a playlist, the mix, a search or «Загрузки».
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (uncensored) "Сейчас играет без цензуры" else "Сейчас играет", style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant)
+                    Text("Сейчас играет", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     if (from != null || service != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (service != null) ServiceBadge(service, Modifier.padding(end = 6.dp))
@@ -426,8 +423,7 @@ internal fun FullPlayer(
                 label = "title",
             ) { (title, artist) ->
                 Column(Modifier.fillMaxWidth()) {
-                    Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis)
+                    TrackTitle(title, player.original, style = MaterialTheme.typography.headlineSmall, weight = FontWeight.Bold, maxLines = 2)
                     if (artist.isNotBlank()) {
                         Text(artist, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Normal, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

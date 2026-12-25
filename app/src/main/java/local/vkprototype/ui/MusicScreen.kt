@@ -579,7 +579,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     // Read when the page of the words is first open for a track; «Повторить» after a failure forgets the result.
     var lyrics by remember(currentKey) { mutableStateOf<Result<Lyrics?>?>(null) }
     if (lyricsOpen && showPlayer) LaunchedEffect(owner, currentKey, lyrics == null) {
-        val row = currentRow ?: localTrack?.let { MusicRow(it.key, -1, it.title, it.artist, "", trackId = it.trackId) }
+        val row = currentRow ?: localTrack?.row
         if (lyrics != null || owner == null || row == null) return@LaunchedEffect
         lyrics = try {
             Result.success(owner.lyrics(row))
@@ -1006,6 +1006,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     preparing = mixPreparing,
                                                     animate = !showPlayer,
                                                     track = currentRow.takeIf { mixCurrent },
+                                                    uncensored = player?.original == true,
                                                     audio = nativePlayer?.track?.takeIf { it.external == null }?.audio,
                                                     localCover = nativePlayer?.track?.cover,
                                                     position = { nativePlayer?.position() ?: 0 },
@@ -1053,7 +1054,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                             ) {
                                                                 MusicList(
                                                                     list, snapshot.rows, player,
-                                                                    currentKey, false, savedKeys, savedIds, owner?.saving,
+                                                                    currentKey, owner?.originals?.tracks, false, savedKeys, savedIds, owner?.saving,
                                                                     hasMore = snapshot.nextPage != null,
                                                                     loadingMore = music.isLoading(listKey),
                                                                     moreFailed = music.failure(listKey) != null,
@@ -1138,6 +1139,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     preparing = mixPreparing,
                                                     animate = !showPlayer,
                                                     track = currentRow.takeIf { mixCurrent },
+                                                    uncensored = player?.original == true,
                                                     audio = nativePlayer?.track?.takeIf { it.external == null }?.audio,
                                                     localCover = nativePlayer?.track?.cover,
                                                     position = { nativePlayer?.position() ?: 0 },
@@ -1170,7 +1172,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 ) {
                                                     MusicList(
                                                         list, listSnapshot.rows, player,
-                                                        currentKey, actionPending, savedKeys, savedIds, owner?.saving,
+                                                        currentKey, owner?.originals?.tracks, actionPending, savedKeys, savedIds, owner?.saving,
                                                         hasMore = session.hasMore(list, listSnapshot.query),
                                                         loadingMore = session.isLoadingMore(list, listSnapshot.query),
                                                         moreFailed = session.loadMoreFailed(list, listSnapshot.query),
@@ -1269,7 +1271,6 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         pulse = bass,
                         service = playingService.takeIf { services.size > 1 },
                         from = playingFrom,
-                        uncensored = nativePlayer?.original == true,
                         lyrics = if (lyricsOpen && playingService != null) ({
                             LyricsView(lyrics, playingService, { nativePlayer?.position() ?: 0 }, { start ->
                                 // Rounded up: a tenth of a percent short is still the line before.

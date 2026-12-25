@@ -76,9 +76,7 @@ internal class NativePlayer(
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    /** Whether the original of a censored track plays, from the network or from a download. */
-    var original by mutableStateOf(false)
-        private set
+    private var original = false
 
     private val update = object : Runnable {
         override fun run() {
@@ -106,8 +104,26 @@ internal class NativePlayer(
         .setOnAudioFocusChangeListener(::focusChanged, handler)
         .build()
 
-    fun play(item: OfflineTrack, coverUrl: String? = null, start: Boolean = true, startAt: Long = 0) =
-        prepare(item.title, item.artist, item, null, coverUrl, start, startAt = startAt)
+    /** With [source], its original, a download saved with the censorship plays that instead of its file. */
+    fun play(item: OfflineTrack, coverUrl: String? = null, start: Boolean = true, startAt: Long = 0, source: VkStream? = null) {
+        prepare(item.title, item.artist, item, source, coverUrl, start, whole = true, key = item.key, startAt = startAt)
+        if (engine != null && source != null) streaming = item.key to source
+    }
+
+    /** Shows [item] while it is not known yet whether its file or its original plays. */
+    fun announce(item: OfflineTrack) {
+        stop()
+        title = item.title
+        artist = item.artist
+        track = item
+        state = OnlinePlayer(title, artist, null, null, "", "", false, playing = true, expanded = false, cover = null, shuffle, repeat)
+    }
+
+    /** The playing download has got the original as [item]: its file goes on from the same place in the new one. */
+    fun replace(item: OfflineTrack) {
+        if (streaming != null) track = item
+        else play(item, coverUrl, start = engine?.playWhenReady == true, startAt = position().toLong())
+    }
 
     /** [whole] fetches the full track at once for auto-download, which then copies it from the stream cache. */
     fun stream(row: MusicRow, source: VkStream, start: Boolean, whole: Boolean, startAt: Long = 0, progress: YouTubeConnectionProgress? = null) {
@@ -261,7 +277,6 @@ internal class NativePlayer(
         track = null
         state = null
         error = null
-        original = false
     }
 
     fun refreshEqualizer() {
@@ -369,7 +384,7 @@ internal class NativePlayer(
         val fraction = if (duration > 0) position.toFloat() / duration else null
         state = OnlinePlayer(title, artist, fraction, player?.bufferedPercentage?.div(100f),
             time(position), "−${time(duration - position)}", duration > 0, engine?.playWhenReady == true && engine?.playbackState != Player.STATE_ENDED,
-            false, coverUrl, shuffle, repeat, duration.toLong().takeIf { it > 0 }, position.toLong().takeIf { duration > 0 })
+            false, coverUrl, shuffle, repeat, duration.toLong().takeIf { it > 0 }, position.toLong().takeIf { duration > 0 }, original)
     }
 
     private fun time(ms: Int): String = String.format(Locale.ROOT, "%d:%02d", ms / 60_000, ms / 1_000 % 60)

@@ -97,6 +97,7 @@ internal fun MixScreen(
     preparing: Boolean,
     animate: Boolean,
     track: MusicRow?,
+    uncensored: Boolean,
     audio: File?,
     localCover: File?,
     position: () -> Int,
@@ -149,7 +150,7 @@ internal fun MixScreen(
             var shown by remember { mutableStateOf(track) }
             LaunchedEffect(track) { if (track != null) shown = track }
             AnimatedVisibility(track != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                (track ?: shown)?.let { MixTrack(it, localCover, collection, onOpenPlayer, onNext) }
+                (track ?: shown)?.let { MixTrack(it, uncensored, localCover, collection, onOpenPlayer, onNext) }
             }
             if (switch != null) Box(Modifier.padding(top = 20.dp)) { switch() }
             if (onSettings != null) {
@@ -166,7 +167,7 @@ internal fun MixScreen(
 }
 
 @Composable
-private fun MixTrack(track: MusicRow, localCover: File?, collection: PlayerAction, onOpen: () -> Unit, onNext: () -> Unit) {
+private fun MixTrack(track: MusicRow, uncensored: Boolean, localCover: File?, collection: PlayerAction, onOpen: () -> Unit, onNext: () -> Unit) {
     Glass(Modifier.padding(top = 28.dp).widthIn(max = 440.dp).fillMaxWidth()) {
         Row(
             Modifier.clickable(onClickLabel = "Открыть плеер", onClick = onOpen)
@@ -175,8 +176,7 @@ private fun MixTrack(track: MusicRow, localCover: File?, collection: PlayerActio
         ) {
             Artwork(track.cover, localCover, Modifier.size(44.dp), corner = 22.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold)
+                TrackTitle(track.title, uncensored)
                 if (track.artist.isNotBlank()) {
                     Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)

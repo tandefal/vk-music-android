@@ -42,16 +42,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import local.vkprototype.data.OfflineTrack
 import local.vkprototype.data.cachedTrackArtwork
 import local.vkprototype.data.loadTrackArtwork
 import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.Originals
 import local.vkprototype.modules.serviceOf
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
@@ -104,6 +107,24 @@ internal fun NowPlayingBars(playing: Boolean, color: Color, modifier: Modifier =
     }
 }
 
+/** The title of a track; right after it, the badge of an original that plays instead of the censored track. */
+@Composable
+internal fun TrackTitle(
+    title: String, uncensored: Boolean, style: TextStyle = MaterialTheme.typography.bodyLarge, weight: FontWeight = FontWeight.SemiBold,
+    maxLines: Int = 1,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        // A long title gives way to the badge.
+        Text(title, Modifier.weight(1f, fill = false), maxLines = maxLines, overflow = TextOverflow.Ellipsis, style = style, fontWeight = weight)
+        if (uncensored) {
+            val color = MaterialTheme.colorScheme.primary
+            Text("без цензуры", Modifier.padding(start = 6.dp).background(color.copy(alpha = 0.14f), RoundedCornerShape(5.dp))
+                .padding(horizontal = 5.dp, vertical = 1.dp), color = color, fontSize = 10.sp, lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
 @Composable
 internal fun TrackRow(
     title: String,
@@ -120,6 +141,7 @@ internal fun TrackRow(
     saving: Boolean = false,
     enabled: Boolean = true,
     service: MusicService? = null,
+    uncensored: Boolean = false,
     menu: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -151,8 +173,7 @@ internal fun TrackRow(
             if (service != null) ServiceBadge(service, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
         }
         Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+            TrackTitle(title, uncensored)
             if (artist.isNotBlank()) {
                 Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant)
@@ -188,6 +209,7 @@ internal fun MusicList(
     rows: List<MusicRow>,
     player: OnlinePlayer?,
     currentKey: String?,
+    originals: Originals?,
     actionPending: Boolean,
     savedKeys: Set<String>,
     savedIds: Set<Long>,
@@ -211,6 +233,7 @@ internal fun MusicList(
                 saved = row.key in savedKeys || row.trackId in savedIds,
                 saving = savingKey == row.key,
                 enabled = !actionPending,
+                uncensored = remember(row, originals) { originals?.find(row) != null },
             ) { close -> menu(this, row, close) }
         }
         if (hasMore) {
@@ -262,7 +285,7 @@ internal fun DownloadsList(
             val current = track.key == currentKey
             TrackRow(track.title, track.artist, null, track.cover, current, current && playing,
                 onClick = { onRowClick(track, current) }, modifier = Modifier.animateItem(), saved = true,
-                service = serviceOf(track.key).takeIf { badges }) { close ->
+                service = serviceOf(track.key).takeIf { badges }, uncensored = track.original) { close ->
                 DropdownMenuItem(
                     text = { Text("Удалить с телефона") },
                     leadingIcon = { Icon(AppIcons.Delete, null) },

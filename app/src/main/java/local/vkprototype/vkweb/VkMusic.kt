@@ -32,6 +32,8 @@ internal data class OnlinePlayer(
     val repeat: Boolean?,
     val durationMs: Long? = null,
     val positionMs: Long? = null,
+    // The original of a censored track plays, from the network or from a download.
+    val original: Boolean = false,
 )
 
 internal data class MusicSnapshot(

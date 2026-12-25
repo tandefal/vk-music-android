@@ -2,7 +2,9 @@ package local.vkprototype.modules
 
 import local.vkprototype.vkweb.MusicRow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OriginalsTest {
@@ -24,12 +26,11 @@ class OriginalsTest {
         |  | [Slip &amp; Slide \*](https://music.yandex.ru/track/14) | [Miyagi &amp; Эндшпиль](https://music.yandex.ru/artist/4) |
         |  | [Чужая](https://music.yandex.ru/track/15) | [MAYOT](https://music.yandex.ru/artist/2) |
     """.trimIndent())
-
-    /** The lengths Yandex Music would tell: its 11 is cut to a minute. */
-    private val censored = mapOf("11" to 60_000L, "14" to 180_000L)
+        // Yandex Music has the 11 cut to a minute.
+        .measured(mapOf("11" to 60_000L, "14" to 180_000L))
 
     private fun vk(title: String, artist: String, seconds: Long?) =
-        base.vk(MusicRow("-1_2", 0, title, artist, "", durationMs = seconds?.times(1_000)), censored::get)?.id
+        base.find(MusicRow("-1_2", 0, title, artist, "", durationMs = seconds?.times(1_000)))?.id
 
     @Test fun findsATrackOfYandexByItsId() {
         val original = base.yandex("12")!!
@@ -64,5 +65,22 @@ class OriginalsTest {
         assertEquals("11", vk("Кокаин", "Не будите спящих", 61))
         assertNull(vk("Кокаин", "Не будите спящих", 200))
         assertNull(vk("Кокаин", "Не будите спящих", null))
+    }
+
+    @Test fun readsTheLengthOfAFileOnlyWhenItsNameIsInTheBase() {
+        val other = MusicRow("-1_2", 0, "Нет в базе", "MAYOT", "")
+        assertFalse(base.mayHave(other))
+        assertNull(base.find(other) { throw AssertionError("The file was read") })
+        val sea = other.copy(title = "Море")
+        assertTrue(base.mayHave(sea))
+        assertEquals("13", base.find(sea) { 90_000 }?.id)
+        // A track of Yandex needs no length at all.
+        assertEquals("12", base.find(MusicRow("ym:12", 0, "", "", "")) { throw AssertionError("The file was read") }?.id)
+        assertNull(base.find(MusicRow("yt:12", 0, "Море", "MAYOT", "", durationMs = 90_000)))
+    }
+
+    @Test fun asksYandexOnlyForLengthsItCanTell() {
+        // Not for the ones known already and not for the base's own number.
+        assertEquals(listOf("12", "13"), base.unmeasured.sorted())
     }
 }
