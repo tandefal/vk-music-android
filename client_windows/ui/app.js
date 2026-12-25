@@ -1,4 +1,4 @@
-import { h, icon, menu, tool } from './dom.js';
+import { h, icon, menu, setIcon, tool } from './dom.js';
 import { setLook } from './look.js';
 import * as panels from './panels.js';
 import { OF_SERVICE, pages } from './pages.js';
@@ -47,6 +47,10 @@ function show() {
   drawSide();
 }
 
+/** The button beside «О приложении» shows the scheme it turns on. */
+const scheme = tool('sun', '', () => setLook({ theme: state.look.theme === 'dark' ? 'light' : 'dark' }), 'button.scheme');
+on('look', () => (state.look.theme === 'dark' ? setIcon(scheme, 'sun', 'Светлая тема') : setIcon(scheme, 'moon', 'Тёмная тема')));
+
 function drawSide() {
   const section = SECTION[current.name] ?? current.name;
   const button = (name, title, picture, active, onclick) => h(active ? 'button.on' : 'button', { type: 'button', title, 'aria-current': active ? 'page' : null, onclick }, icon(picture), title);
@@ -62,7 +66,7 @@ function drawSide() {
       if (!OF_SERVICE.includes(current.name)) go('home');
     }, chosen ? 'button.on' : 'button', { 'aria-pressed': `${chosen}` });
   }));
-  $('more').replaceChildren(button('settings', 'Настройки', 'settings', !settings.hidden, () => openSettings(settings.hidden)), button('about', 'О приложении', 'info', false, about));
+  $('more').replaceChildren(button('settings', 'Настройки', 'settings', !settings.hidden, () => openSettings(settings.hidden)), h('div.foot', button('about', 'О приложении', 'info', false, about), scheme));
 }
 
 on('service', () => {

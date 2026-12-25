@@ -68,7 +68,6 @@
   #side #services button { height: 40px; border: 0; }
   #side #services button.on { background: var(--bubble); box-shadow: var(--bubble-rim); }
   #services .icon { width: 24px; height: 24px; }
-  #more button:last-child { height: 38px; }
 
   .search:focus-within { box-shadow: var(--rim), 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
   .head h1 { font-weight: 650; }

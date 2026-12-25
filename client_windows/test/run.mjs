@@ -193,6 +193,10 @@ const CHECKS = {
     await until(`document.querySelectorAll('#services button').length === 2`).then(() => check('a service that is off leaves the menu', true), () => check('a service that is off leaves the menu', false));
     await click('.choice button', 'Светлая');
     check('the light scheme', await run(`document.documentElement.dataset.theme === 'light' && JSON.parse(localStorage.look).theme === 'light'`));
+    await click('#more [aria-label="Тёмная тема"]');
+    check('the menu turns it dark', await run(`document.documentElement.dataset.theme === 'dark' && document.querySelector('.choice .on + button').innerText.includes('Неон') && [...document.querySelectorAll('.choice .on')].some((button) => button.innerText.includes('Тёмная'))`));
+    await click('#more [aria-label="Светлая тема"]');
+    check('and light again', await run(`document.documentElement.dataset.theme === 'light' && !!document.querySelector('#more [aria-label="Тёмная тема"]')`));
     const looks = () => run(`(({ dataset, style }) => [dataset.style, style.getPropertyValue('--accent'), ...new Set([...document.querySelectorAll('use')].map((use) => use.getAttribute('href').split('#')[0]))].join())(document.documentElement)`);
     check('glass is the first theme', (await looks()) === 'glass,#2f6fe8,icons-glass.svg', await looks());
     await click('.accents [title="Бирюзовый"]');
@@ -242,6 +246,8 @@ const CHECKS = {
     check('beside the settings', !(await dead()), await dead());
     await size(860, 600);
     check('and in a narrow window', !(await dead()), await dead());
+    await size(820, 560);
+    check('the smallest window has room for the whole menu', await run(`(({ scrollHeight, clientHeight, scrollWidth, clientWidth }) => scrollHeight <= clientHeight && scrollWidth <= clientWidth)(document.querySelector('#side'))`), await run(`(({ scrollHeight, clientHeight }) => scrollHeight + ' > ' + clientHeight)(document.querySelector('#side'))`));
     await size(1200, 740);
     await run(`(() => { const line = document.querySelector('[aria-label="Прозрачность маленького плеера"]'); line.value = 40; line.dispatchEvent(new Event('input')); line.dispatchEvent(new Event('change')); })()`);
     await until(`S.state.settings.miniFade === 40 && calls.some(([name, args]) => name === 'change' && args.settings.miniFade === 40)`);

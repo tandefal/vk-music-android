@@ -91,7 +91,9 @@ body:has(#full:not([hidden])) #window button { color: #d5d8ea; }
 #side #services button { justify-content: center; height: 46px; padding: 0; border: 1.5px solid transparent; }
 #side #services button.on { border-color: var(--accent); background: var(--raised); }
 #services .icon { width: 26px; height: 26px; }
-#more button:last-child { height: 34px; font-size: 13.5px; }
+.foot { display: flex; align-items: center; gap: 6px; }
+#side .foot button { height: 38px; padding-right: 0; font-size: 13.5px; white-space: nowrap; }
+#side .foot .scheme { flex: none; justify-content: center; width: 38px; padding: 0; }
 
 #center { container: center / inline-size; position: relative; display: flex; flex-direction: column; min-width: 0; height: 100vh; }
 header { display: flex; align-items: flex-start; gap: 14px; padding: 18px 26px 0; }
@@ -409,7 +411,15 @@ dialog .about-app img { width: 74px; margin-bottom: 6px; }
   #side button { justify-content: center; padding: 0; font-size: 0 !important; gap: 0 !important; }
   #side .brand { justify-content: center; padding: 6px 0 14px; }
   #side .brand span { display: none; }
-  #services { flex-direction: column; }
+  #services, .foot { flex-direction: column; }
+  #side .foot button { padding: 0; }
+}
+/* In the smallest window all the buttons still fit into the column. */
+@media (width < 960px) and (height < 680px) {
+  #side { gap: 8px !important; }
+  #side .brand { padding: 0 0 4px !important; }
+  #side button { height: 34px !important; }
+  #pages, #more, .foot { gap: 2px !important; }
 }
 
 @media (width < 1000px) {
