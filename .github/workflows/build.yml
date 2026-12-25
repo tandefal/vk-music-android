@@ -1,0 +1,191 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # A client that has not changed since the last release is not built: a new release takes its file from there.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      last: ${{ steps.compare.outputs.last }}
+      android: ${{ steps.compare.outputs.android }}
+      windows: ${{ steps.compare.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare with the last release
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Without a release to compare with everything counts as changed.
+          last=$(gh release view --json tagName --jq .tagName || true)
+          changed() { if git diff --quiet "$last" HEAD -- "$@"; then echo false; else echo true; fi; }
+          android=$(changed app gradle gradle.properties gradlew settings.gradle.kts)
+          windows=$(changed client_windows ':!client_windows/*.md')
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            # Installed apps look for the files of a version under the tag of the same name.
+            version=${GITHUB_REF_NAME#v}
+            if $android && ! grep -qF "versionName = \"$version\"" app/build.gradle.kts; then
+              echo "::error::Android has changed since $last, so versionName in app/build.gradle.kts has to be $version"; exit 1
+            fi
+            if $windows && ! grep -qxF "version = \"$version\"" client_windows/Cargo.toml; then
+              echo "::error::The Windows client has changed since $last, so version in client_windows/Cargo.toml has to be $version"; exit 1
+            fi
+          fi
+          printf '%s\n' "last=$last" "android=$android" "windows=$windows" | tee -a "$GITHUB_OUTPUT"
+
+  android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Test, lint and build
+        run: bash gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+
+  windows:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: client_windows/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: client_windows/dist/MusicHub.exe
+          if-no-files-found: error
+
+  windows-interface:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the interface
+        run: client_windows/build.sh ui
+
+  windows-tests:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test
+        working-directory: client_windows
+        run: cargo test --locked
+
+  release:
+    # The jobs of an unchanged client are skipped, which is no reason to skip the release.
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    needs: [changes, android, windows, windows-interface, windows-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LAST: ${{ needs.changes.outputs.last }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        if: needs.changes.outputs.android == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v4
+        if: needs.changes.outputs.android == 'true'
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Build unsigned APK
+        if: needs.changes.outputs.android == 'true'
+        run: bash gradlew --no-daemon "-PvkReleaseRepository=$GITHUB_REPOSITORY" assembleRelease
+      - name: Sign and verify APK
+        if: needs.changes.outputs.android == 'true'
+        env:
+          VK_KEYSTORE_BASE64: ${{ secrets.VK_KEYSTORE_BASE64 }}
+          VK_KEYSTORE_PASSWORD: ${{ secrets.VK_KEYSTORE_PASSWORD }}
+          VK_KEY_PASSWORD: ${{ secrets.VK_KEY_PASSWORD }}
+          VK_KEY_ALIAS: ${{ secrets.VK_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          : "${VK_KEYSTORE_BASE64:?Missing release keystore}"
+          : "${VK_KEYSTORE_PASSWORD:?Missing keystore password}"
+          : "${VK_KEY_PASSWORD:?Missing signing key password}"
+          : "${VK_KEY_ALIAS:?Missing signing alias}"
+          umask 077
+          keystore=$(mktemp)
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$VK_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          input=app/build/outputs/apk/release/app-release-unsigned.apk
+          version=$("$tools/aapt" dump badging "$input" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")
+          code=$("$tools/aapt" dump badging "$input" | sed -n "s/^package:.* versionCode='\([^']*\)'.*/\1/p")
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$code" -gt 0
+          "$tools/zipalign" -P 16 -f 4 "$input" "$RUNNER_TEMP/vk-aligned.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$VK_KEY_ALIAS" \
+            --ks-pass env:VK_KEYSTORE_PASSWORD --key-pass env:VK_KEY_PASSWORD \
+            --out vk-music.apk "$RUNNER_TEMP/vk-aligned.apk"
+          "$tools/apksigner" verify --print-certs vk-music.apk
+          sha256sum vk-music.apk > vk-music.apk.sha256
+          jq -n --arg version "$version" --argjson versionCode "$code" \
+            --arg sha256 "$(cut -d' ' -f1 vk-music.apk.sha256)" \
+            '{version:$version,versionCode:$versionCode,sha256:$sha256}' > update.json
+      - name: Take the APK of the last release
+        if: needs.changes.outputs.android != 'true'
+        run: gh release download "$LAST" --pattern vk-music.apk --pattern vk-music.apk.sha256 --pattern update.json
+      - uses: actions/download-artifact@v8
+        if: needs.changes.outputs.windows == 'true'
+        with:
+          name: windows
+      - name: Describe the Windows client
+        if: needs.changes.outputs.windows == 'true'
+        run: |
+          set -euo pipefail
+          sha256sum MusicHub.exe > MusicHub.exe.sha256
+          jq -n --arg version "${GITHUB_REF_NAME#v}" --arg sha256 "$(cut -d' ' -f1 MusicHub.exe.sha256)" \
+            '{version:$version,sha256:$sha256}' > windows.json
+      - name: Take the Windows client of the last release
+        if: needs.changes.outputs.windows != 'true'
+        run: gh release download "$LAST" --pattern MusicHub.exe --pattern MusicHub.exe.sha256 --pattern windows.json
+      - name: Check the files
+        run: |
+          set -euo pipefail
+          sha256sum --check vk-music.apk.sha256 MusicHub.exe.sha256
+          test "$(jq -r .sha256 update.json)" = "$(cut -d' ' -f1 vk-music.apk.sha256)"
+          test "$(jq -r .sha256 windows.json)" = "$(cut -d' ' -f1 MusicHub.exe.sha256)"
+      - name: Publish release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            vk-music.apk vk-music.apk.sha256 update.json MusicHub.exe MusicHub.exe.sha256 windows.json
