@@ -257,11 +257,18 @@ const CHECKS = {
     await click('#shortcut');
     await click('#go');
     await until(`!document.querySelector('#accounts').hidden && document.querySelectorAll('#logins .main').length === 1`);
-    check('then it offers the sign-ins and knows who is signed in', await run(`document.querySelector('#logins').innerText`).then((text) => ['VK Музыка', 'Иван Иванов', 'ivan · Плюс активен', 'YouTube Music', 'Войти'].every((part) => text.includes(part))), await run(`document.querySelector('#logins').innerText`));
+    check('then it offers the sign-ins and knows who is signed in', await run(`document.querySelector('#logins').innerText`).then((text) => ['VK Музыка', 'Иван Иванов', 'ivan\n', 'Плюс активен', 'YouTube Music', 'Войти'].every((part) => text.includes(part))), await run(`document.querySelector('#logins').innerText`));
     await click('#logins .main');
     await until(`!document.querySelector('#logins .main')`);
     await click('#done');
     check('and starts the app from its folder', await run(`calls.at(-1)[0] === 'finish' && calls.at(-1)[1].folder.startsWith('D:') && document.querySelector('#done').innerText === 'Готово'`), await run(`JSON.stringify(calls.at(-1))`));
+    await page.send('Page.navigate', { url: 'http://127.0.0.1:8080/setup.html?long' });
+    await size(520, 590);
+    await until(`document.querySelector('#pick')?.innerText.includes('МБ')`);
+    await click('#go');
+    await until(`document.querySelectorAll('#logins .in').length === 3`);
+    const outside = await run(`[...document.querySelectorAll('#logins section')].flatMap((card) => [...card.querySelectorAll('*')].filter((node) => { const [all, part] = [card, node].map((one) => one.getBoundingClientRect()); return part.left < all.left || part.right > all.right || part.bottom > all.bottom; })).map((node) => node.innerText || node.tagName).join()`);
+    check('long names stay inside their cards', !outside && await run(`document.querySelector('#done').getBoundingClientRect().bottom < innerHeight`), outside);
     await page.send('Page.navigate', { url: 'http://127.0.0.1:8080/setup.html?guest' });
     await until(`document.querySelector('#pick')?.innerText.includes('МБ')`);
     await click('#go');
@@ -270,6 +277,10 @@ const CHECKS = {
   },
 
   async guest() {
+    await open('?long');
+    await click('#more button', 'Настройки');
+    await until(`document.querySelectorAll('#settings .line .link').length === 3`);
+    check('a long name leaves room for the button to sign out', await run(`[...document.querySelectorAll('#settings .line .link')].every((link) => link.getBoundingClientRect().right <= link.closest('.line').getBoundingClientRect().right + 1)`));
     await open('?guest');
     await until(`document.querySelector('.hero .main').innerText.includes('Войти')`);
     await menu('Моя музыка');

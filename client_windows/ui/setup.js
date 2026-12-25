@@ -45,7 +45,7 @@ const login = (service) => {
     draw();
   };
   return h('section.group', icon(service), h('b', SERVICES[service].full),
-    account ? h('div.in', { title: account }, icon('check'), h('span.cut', account)) : h('button.main', { type: 'button', onclick: enter }, 'Войти'));
+    account ? h('div.in', { title: account }, icon('check'), h('span', account.replace(' · ', '\n'))) : h('button.main', { type: 'button', onclick: enter }, 'Войти'));
 };
 function draw() {
   const signed = Object.values(state.accounts).some(Boolean);

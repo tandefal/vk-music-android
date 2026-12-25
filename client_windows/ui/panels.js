@@ -14,8 +14,8 @@ export function settings(host, { close }) {
     const { full } = SERVICES[name];
     const account = state.accounts[name];
     const act = (title, run) => h('button.link', { type: 'button', onclick: run }, title);
-    const line = !state.settings[name] ? null : account ? [account, ' · ', act('Выйти', () => signOut(name))] : account === null ? ['Вход не выполнен · ', act('Войти', () => signIn(name))] : signedAs(name).replace(/^./, (letter) => letter.toUpperCase());
-    return h('div.set', icon(name), h('div', full, line && h('small.cut', line)), flag(full, state.settings[name], (checked) => {
+    const line = !state.settings[name] ? null : account ? [h('span.cut', { title: account }, account), act('Выйти', () => signOut(name))] : account === null ? ['Вход не выполнен', act('Войти', () => signIn(name))] : signedAs(name).replace(/^./, (letter) => letter.toUpperCase());
+    return h('div.set', icon(name), h('div', full, line && h('small.line', line)), flag(full, state.settings[name], (checked) => {
       change({ [name]: checked });
       if (checked) checkAccounts([name]);
     }));

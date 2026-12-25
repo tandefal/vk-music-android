@@ -1,4 +1,4 @@
-/** Stands in for Rust: the tracks of the concept and answers like those of the services. `?guest` has no accounts. */
+/** Stands in for Rust: the tracks of the concept and answers like those of the services. `?guest` has no accounts, `?long` has long names. */
 (() => {
   const NOBODY = 'Неизвестный исполнитель';
   const cover = (hue) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="hsl(${hue} 60% 45%)"/><circle cx="5" cy="5" r="2.500" fill="#ffd9c0"/></svg>`)}`;
@@ -9,7 +9,9 @@
     .map(([title, seconds], at) => track(`1_${at + 1}`, title, seconds, { original: title === 'Ау' })).concat(many(193, 'Трек', '1_1000'));
   const found = { vk: [track('2_1', 'Ночная тишина'), track('2_2', 'Ночь')], yandex: many(4, 'Ночь', 'ym:'), youtube: [track('yt:aaaaaaaaaaa', 'Ночь')] };
   const guest = location.search.includes('guest');
-  const accounts = guest ? { vk: null, yandex: null, youtube: null } : { vk: 'Иван Иванов', yandex: 'ivan · Плюс активен', youtube: null };
+  const accounts = guest ? { vk: null, yandex: null, youtube: null }
+    : location.search.includes('long') ? { vk: 'Константин Константинопольский', yandex: 'konstantinopolskiy1990 · без Плюса треки не играют', youtube: 'Александр Покровский' }
+    : { vk: 'Иван Иванов', yandex: 'ivan · Плюс активен', youtube: null };
   const refuse = (kind, message) => { throw { kind, message }; };
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const listeners = {};
