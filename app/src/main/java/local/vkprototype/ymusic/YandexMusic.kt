@@ -6,6 +6,7 @@ import local.vkprototype.data.yandexTokenKey
 import local.vkprototype.modules.Lyrics
 import local.vkprototype.modules.MusicModule
 import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.Originals
 import local.vkprototype.modules.Playlist
 import local.vkprototype.modules.ServiceLoginRequired
 import local.vkprototype.modules.serviceId
@@ -21,8 +22,8 @@ import java.io.IOException
 private const val PAGE = 100
 
 /** Yandex Music, which opens nothing without an account: a playlist is "owner:kind", and the mix is My Wave. */
-internal class YandexMusic(context: Context, scope: CoroutineScope) :
-    MusicModule<YandexMusicClient>(context, scope, MusicService.YANDEX, yandexTokenKey, { it?.let(::YandexMusicClient) }) {
+internal class YandexMusic(context: Context, scope: CoroutineScope, originals: () -> Originals?) :
+    MusicModule<YandexMusicClient>(context, scope, MusicService.YANDEX, yandexTokenKey, { token -> token?.let { YandexMusicClient(it, originals) } }) {
     private var user: YandexAccount? = null
     private val ids = mutableMapOf<MusicListKey, List<String>>()
     private var waveSession: String? = null

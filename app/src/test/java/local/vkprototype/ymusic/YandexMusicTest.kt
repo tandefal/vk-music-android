@@ -2,6 +2,7 @@ package local.vkprototype.ymusic
 
 import local.vkprototype.modules.MusicService
 import local.vkprototype.modules.Playlist
+import local.vkprototype.modules.parseOriginals
 import local.vkprototype.modules.service
 import local.vkprototype.modules.serviceId
 import org.json.JSONArray
@@ -36,6 +37,14 @@ class YandexMusicTest {
         assertNull(parseYandexTrack(JSONObject(track.toString()).put("coverUri", "evil.example/x/%%"), 0)!!.cover)
         assertNull(parseYandexTrack(JSONObject(track.toString()).apply { remove("coverUri") }, 0)!!.cover)
         assertEquals("ym:77", parseYandexTrack(JSONObject(track.toString()).put("id", 77), 0)!!.key)
+    }
+
+    @Test fun aWithdrawnTrackWithAnOriginalComesBackUnderItsRealTitle() {
+        val originals = parseOriginals("""{"sources":[{"tracks":{"123":{"title":"Real song"}},
+            "tracksStorages":[{"trackIds":[123],"urlTemplate":"https://s3.spb.sprinthost.ru/b/%%"}]}]}""", "")
+        val withdrawn = JSONObject(track.toString()).put("available", false)
+        assertEquals("Real song (Remix)", parseYandexTrack(withdrawn, 0, originals)!!.title)
+        assertNull(parseYandexTrack(withdrawn.put("id", "124"), 0, originals))
     }
 
     @Test fun readsCoversFromBothHostsAndRejectsOthers() {

@@ -101,6 +101,7 @@ import local.vkprototype.data.services
 import local.vkprototype.data.settingsStore
 import local.vkprototype.data.styleKey
 import local.vkprototype.data.themeKey
+import local.vkprototype.data.uncensoredKey
 import local.vkprototype.data.vkPlaylistsKey
 import local.vkprototype.modules.Lyrics
 import local.vkprototype.modules.MusicService
@@ -151,6 +152,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val vkPlaylistsOn = preferences[vkPlaylistsKey] != false
     val autoDownload = preferences[autoDownloadKey] == true
     val autoUpdate = preferences[autoUpdateKey] != false
+    val uncensored = preferences[uncensoredKey] != false
     // VK and the modules that are on, and the one the tabs show.
     val services = preferences.services
     val service = preferences.service
@@ -889,6 +891,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 onAppearance = { appearanceOpen = true },
                                                 equalizer = owner?.equalizer ?: EqualizerSettings(),
                                                 onEqualizer = { equalizerOpen = true },
+                                                uncensored = uncensored,
+                                                onUncensored = { savePreference(uncensoredKey, it) },
+                                                originals = owner?.originals?.tracks?.size,
                                                 downloads = downloads,
                                                 onDownloads = {
                                                     settingsOpen = false
@@ -1264,6 +1269,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         pulse = bass,
                         service = playingService.takeIf { services.size > 1 },
                         from = playingFrom,
+                        uncensored = nativePlayer?.original == true,
                         lyrics = if (lyricsOpen && playingService != null) ({
                             LyricsView(lyrics, playingService, { nativePlayer?.position() ?: 0 }, { start ->
                                 // Rounded up: a tenth of a percent short is still the line before.

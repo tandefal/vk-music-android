@@ -178,11 +178,13 @@ internal enum class VkManifest { HLS, DASH }
 /**
  * An audio link; [hosts] are the only ones allowed to serve it, also after a redirect. A server that slows longer requests
  * down is asked for [partBytes] at a time. A file with a [picture] is saved without it. [cacheKey] names the audio in the
- * stream cache when the key of the track is not enough, as the track has several files.
+ * stream cache when the key of the track is not enough, as the track has several files. [original] is the uncensored
+ * recording from the base of F_ckCensor and not the audio of the service.
  */
 internal data class VkStream(
     val uri: URI, val duration: Long, val userAgent: String, val hosts: Set<String>, val manifest: VkManifest? = null,
     val partBytes: Long? = null, val picture: Boolean = false, val cacheKey: String? = null,
+    val original: Boolean = false,
 )
 
 internal enum class VkLinkKind { DASH, HLS, FILE }

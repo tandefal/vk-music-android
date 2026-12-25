@@ -23,6 +23,8 @@ internal val autoDownloadKey = booleanPreferencesKey("auto_download")
 // The folder new downloads go to, as the system's folder dialog names it; without one they stay in the app's own memory.
 internal val saveFolderKey = stringPreferencesKey("save_folder")
 internal val equalizerKey = stringPreferencesKey("equalizer")
+// Whether the originals of censored tracks play instead of the audio of VK and Yandex Music; on until switched off.
+internal val uncensoredKey = booleanPreferencesKey("uncensored")
 // The applied VK Mix settings as VK takes them, and their names for the main screen.
 internal val mixOptionsKey = stringPreferencesKey("mix_options")
 internal val mixLabelKey = stringPreferencesKey("mix_label")

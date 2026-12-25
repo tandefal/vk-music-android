@@ -76,6 +76,9 @@ internal class NativePlayer(
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    /** Whether the original of a censored track plays, from the network or from a download. */
+    var original by mutableStateOf(false)
+        private set
 
     private val update = object : Runnable {
         override fun run() {
@@ -124,6 +127,7 @@ internal class NativePlayer(
         val player = engine ?: return
         val key = streaming?.first ?: return
         streaming = key to source
+        original = source.original
         // With a source of its own: the link may be made for another app of YouTube, which the requests then have to name.
         player.setMediaSource(streamSources(context, source, progress).createMediaSource(streamItem(key, source)), player.currentPosition)
         player.prepare()
@@ -142,6 +146,7 @@ internal class NativePlayer(
         this.artist = artist
         this.coverUrl = coverUrl
         track = file
+        original = stream?.original ?: (file?.original == true)
         try {
             val builder = ExoPlayer.Builder(context)
             // Every track feeds the bass meter, so the lights of the main screen follow whatever plays.
@@ -256,6 +261,7 @@ internal class NativePlayer(
         track = null
         state = null
         error = null
+        original = false
     }
 
     fun refreshEqualizer() {

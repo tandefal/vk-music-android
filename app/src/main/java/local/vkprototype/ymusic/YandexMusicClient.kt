@@ -2,6 +2,7 @@ package local.vkprototype.ymusic
 
 import local.vkprototype.modules.Lyrics
 import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.Originals
 import local.vkprototype.modules.Playlist
 import local.vkprototype.modules.ServiceLoginRequired
 import local.vkprototype.modules.ServiceRefusal
@@ -57,7 +58,7 @@ internal fun yandexToken(url: String): String? {
 }
 
 /** The unofficial API the Yandex Music app uses. Calls block, so they run on an IO thread. */
-internal class YandexMusicClient(private val token: String) {
+internal class YandexMusicClient(private val token: String, private val originals: () -> Originals?) {
     fun account(): YandexAccount {
         val result = obj("GET", "/account/status")
         val account = result.optJSONObject("account") ?: throw IOException("Yandex account is missing")
@@ -71,7 +72,7 @@ internal class YandexMusicClient(private val token: String) {
 
     fun tracks(ids: List<String>): List<MusicRow> =
         if (ids.isEmpty()) emptyList()
-        else parseYandexTracks(array("POST", "/tracks", form = "track-ids=${ids.joinToString(",")}&with-positions=false"))
+        else rows(array("POST", "/tracks", form = "track-ids=${ids.joinToString(",")}&with-positions=false"))
 
     fun playlists(uid: Long): List<Playlist> =
         parseYandexPlaylists(array("GET", "/users/$uid/playlists/list"), array("GET", "/users/$uid/likes/playlists"))
@@ -79,9 +80,9 @@ internal class YandexMusicClient(private val token: String) {
     fun playlistIds(owner: Long, kind: Long): List<String> = ids(obj("GET", "/users/$owner/playlists/$kind").optJSONArray("tracks"))
 
     fun chart(): List<MusicRow> =
-        parseYandexTracks(obj("GET", "/landing3/chart/russia").optJSONObject("chart")?.optJSONArray("tracks"), nested = true)
+        rows(obj("GET", "/landing3/chart/russia").optJSONObject("chart")?.optJSONArray("tracks"), nested = true)
 
-    fun search(text: String): List<MusicRow> = parseYandexTracks(
+    fun search(text: String): List<MusicRow> = rows(
         obj("GET", "/search?text=${URLEncoder.encode(text, "UTF-8")}&type=track&page=0")
             .optJSONObject("tracks")?.optJSONArray("results"))
 
@@ -96,7 +97,7 @@ internal class YandexMusicClient(private val token: String) {
         else obj("POST", "/rotor/session/${session.takeIf(waveId::matches) ?: throw IOException("Invalid wave session")}/tracks",
             json = JSONObject().put("queue", JSONArray(queue)))
         val id = result.optString("radioSessionId").takeIf(waveId::matches) ?: throw IOException("Yandex wave session is missing")
-        return YandexWave(id, parseYandexTracks(result.optJSONArray("sequence"), nested = true))
+        return YandexWave(id, rows(result.optJSONArray("sequence"), nested = true))
     }
 
     /** The words of a track, with the times of the lines when Yandex has them; some older ones are only in the supplement. */
@@ -119,6 +120,8 @@ internal class YandexMusicClient(private val token: String) {
         val info = pickYandexDownload(array("GET", "/tracks/${checked(id)}/download-info"))
         return yandexMp3Url(String(fetch(info, "GET", null, info.host == "api.music.yandex.net", 64_000), Charsets.UTF_8))
     }
+
+    private fun rows(items: JSONArray?, nested: Boolean = false) = parseYandexTracks(items, nested, originals())
 
     private fun obj(method: String, path: String, form: String? = null, json: JSONObject? = null): JSONObject =
         call(method, path, form, json) as? JSONObject ?: throw IOException("Unexpected Yandex Music response")
@@ -182,17 +185,18 @@ private fun ids(items: JSONArray?): List<String> = (0 until (items?.length() ?: 
 }.distinct()
 
 /** Chart and wave items wrap the track in their own object, hence [nested]. */
-internal fun parseYandexTracks(items: JSONArray?, nested: Boolean = false): List<MusicRow> =
+internal fun parseYandexTracks(items: JSONArray?, nested: Boolean = false, originals: Originals? = null): List<MusicRow> =
     (0 until (items?.length() ?: 0).coerceAtMost(1_000)).mapNotNull { index ->
         val item = items?.optJSONObject(index)
-        parseYandexTrack(if (nested) item?.optJSONObject("track") else item, index)
+        parseYandexTrack(if (nested) item?.optJSONObject("track") else item, index, originals)
     }.distinctBy { it.key }
 
-internal fun parseYandexTrack(json: JSONObject?, index: Int): MusicRow? {
+internal fun parseYandexTrack(json: JSONObject?, index: Int, originals: Originals? = null): MusicRow? {
     val id = json?.opt("id")?.toString()?.takeIf(trackId::matches) ?: return null
-    // Tracks that are closed in the region or withdrawn cannot be played.
-    if (!json.optBoolean("available", true)) return null
-    val title = json.optString("title").trim().takeIf(String::isNotEmpty) ?: return null
+    val original = originals?.yandex(id)
+    // Tracks that are closed in the region or withdrawn cannot be played, unless there is an original.
+    if (original == null && !json.optBoolean("available", true)) return null
+    val title = original?.title ?: json.optString("title").trim().takeIf(String::isNotEmpty) ?: return null
     val version = json.optString("version").trim()
     val artists = json.optJSONArray("artists")
     val artist = (0 until (artists?.length() ?: 0)).mapNotNull {

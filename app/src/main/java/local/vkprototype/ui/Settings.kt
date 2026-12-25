@@ -58,6 +58,9 @@ internal fun SettingsScreen(
     onAppearance: () -> Unit,
     equalizer: EqualizerSettings,
     onEqualizer: () -> Unit,
+    uncensored: Boolean,
+    onUncensored: (Boolean) -> Unit,
+    originals: Int?,
     downloads: String,
     onDownloads: () -> Unit,
     autoDownload: Boolean,
@@ -101,6 +104,16 @@ internal fun SettingsScreen(
         SettingsGroup {
             SettingRow(AppIcons.Tune, "Эквалайзер", if (equalizer.enabled) equalizer.preset ?: "Своя настройка" else "Выключен",
                 Modifier.clickable(role = Role.Button, onClick = onEqualizer))
+            SettingRow(
+                AppIcons.MusicNote,
+                "Без цензуры",
+                "Оригиналы вместо зацензуренных треков VK и Яндекс Музыки" + when {
+                    !uncensored -> ""
+                    originals == null -> ". База F_ckCensor ещё не загружена"
+                    else -> ". В базе F_ckCensor ${tracksCount(originals)}"
+                },
+                Modifier.toggleable(uncensored, role = Role.Switch, onValueChange = onUncensored),
+            ) { Switch(uncensored, null) }
         }
 
         SettingsSection("Загрузки")

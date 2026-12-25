@@ -65,6 +65,18 @@ class OfflineLibraryTest {
         assertFalse(File(entry, "track.json.tmp").exists())
     }
 
+    @Test fun onlyADownloadOfTheOriginalIsMarkedAsOne() = runBlocking {
+        val folder = temporaryFolder.newFolder("music")
+        for ((key, original) in listOf("1_2" to "", "3_4" to ""","original":true""")) {
+            val entry = File(folder, key)
+            assertTrue(entry.mkdirs())
+            File(entry, "track.m4a").writeText("audio")
+            File(entry, "track.json").writeText("""{"key":"$key","title":"Title","artist":"Artist"$original}""")
+        }
+
+        assertEquals(setOf("3_4"), OfflineLibrary(folder).readAtStartup().filter { it.original }.map { it.key }.toSet())
+    }
+
     @Test fun aTrackWhoseFileIsOutOfReachIsHiddenButKept() = runBlocking {
         val folder = temporaryFolder.newFolder("music")
         val entry = File(folder, "12345678-1234-1234-1234-123456789abc")

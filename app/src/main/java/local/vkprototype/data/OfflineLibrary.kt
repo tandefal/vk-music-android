@@ -19,11 +19,12 @@ import java.util.UUID
 
 /**
  * A track of «Загрузки». Its audio is the file [audio] or, when the user has picked a folder of their own, the document
- * [external] of [externalSize] bytes there; the details and the cover are next to [audio] either way.
+ * [external] of [externalSize] bytes there; the details and the cover are next to [audio] either way. [original] is false for
+ * the audio of the service, also when the base of originals has the track.
  */
 internal data class OfflineTrack(
     val key: String, val title: String, val artist: String, val audio: File, val trackId: Long? = null,
-    val external: String? = null, val externalSize: Long = 0,
+    val external: String? = null, val externalSize: Long = 0, val original: Boolean = false,
 ) {
     fun matches(row: MusicRow) = key == row.key || trackId != null && trackId == row.trackId
 
@@ -46,7 +47,8 @@ internal class OfflineLibrary(private val folder: File, private val shared: Shar
                     val metadata = JSONObject(File(entry, "track.json").readText())
                     OfflineTrack(metadata.getString("key"), metadata.getString("title"),
                         metadata.getString("artist"), File(entry, "track.m4a"),
-                        metadata.optLong("trackId").takeIf { it > 0 }, metadata.optString("external").takeIf(String::isNotEmpty))
+                        metadata.optLong("trackId").takeIf { it > 0 }, metadata.optString("external").takeIf(String::isNotEmpty),
+                        original = metadata.optBoolean("original"))
                 }.getOrNull()
             }
         val documents = tracks.mapNotNull { it.external }
@@ -80,8 +82,11 @@ internal class OfflineLibrary(private val folder: File, private val shared: Shar
         if (track.external == null) track.audio.length() > 0 else shared?.has(track.external) == true
     }
 
-    /** [target] is the folder the user has picked for the audio, or null for the app's own one. */
-    suspend fun save(row: MusicRow, target: String?, download: suspend (audio: File, cover: File) -> Long): OfflineTrack {
+    /**
+     * [target] is the folder the user has picked for the audio, or null for the app's own one. [download] returns the length
+     * the audio must have, or 0 when nobody knows it.
+     */
+    suspend fun save(row: MusicRow, target: String?, original: Boolean, download: suspend (audio: File, cover: File) -> Long): OfflineTrack {
         val name = UUID.randomUUID().toString()
         val pending = File(folder, ".$name")
         val completed = File(folder, name)
@@ -99,7 +104,7 @@ internal class OfflineLibrary(private val folder: File, private val shared: Shar
                     metadata.setDataSource(audio.path)
                     val duration = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                     if (metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != "yes" || duration == null ||
-                        duration <= 0 || kotlin.math.abs(duration - expectedDuration) > 2_000
+                        duration <= 0 || expectedDuration > 0 && kotlin.math.abs(duration - expectedDuration) > 2_000
                     ) throw IOException("Downloaded audio is invalid")
                     if (!cover.isFile) metadata.embeddedPicture?.takeIf { it.size <= 2_000_000 }?.let(cover::writeBytes)
                     audioExtension(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE))
@@ -111,7 +116,7 @@ internal class OfflineLibrary(private val folder: File, private val shared: Shar
                 try {
                     // The document is noted before it is filled, so the next start deletes it if this save is killed.
                     File(pending, "track.json").writeText(JSONObject().put("key", row.key).put("trackId", row.trackId)
-                        .put("title", row.title).put("artist", row.artist).put("external", external).toString())
+                        .put("title", row.title).put("artist", row.artist).put("external", external).put("original", original).toString())
                     if (external != null) {
                         requireNotNull(shared).write(external, audio)
                         audio.delete()
@@ -122,7 +127,7 @@ internal class OfflineLibrary(private val folder: File, private val shared: Shar
                     throw error
                 }
                 OfflineTrack(row.key, row.title, row.artist, File(completed, "track.m4a"), row.trackId, external,
-                    if (external != null) size else 0)
+                    if (external != null) size else 0, original)
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { discard(pending) }

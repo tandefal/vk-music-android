@@ -409,7 +409,8 @@ internal fun parseVkAudioRows(items: JSONArray, offset: Int): List<MusicRow> = b
         add(MusicRow(owner.toString() + "_" + id, index + offset,
             (if (version.isEmpty()) title else "$title ($version)").take(300), audio.optString("artist").trim().take(300),
             String.format(Locale.ROOT, "%d:%02d", duration / 60, duration % 60), audio.opt("like") as? Boolean, cover,
-            audio.optString("access_key").takeIf(String::isNotBlank), audio.optLong("track_id").takeIf { it > 0 }))
+            audio.optString("access_key").takeIf(String::isNotBlank), audio.optLong("track_id").takeIf { it > 0 },
+            (duration * 1_000L).takeIf { it > 0 }))
     }
 }
 

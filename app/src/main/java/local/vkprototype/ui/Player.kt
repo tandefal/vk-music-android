@@ -350,6 +350,7 @@ internal fun FullPlayer(
     pulse: () -> Float,
     service: MusicService? = null,
     from: String? = null,
+    uncensored: Boolean = false,
     lyrics: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -382,7 +383,8 @@ internal fun FullPlayer(
                 IconButton(onClick = onClose) { Icon(AppIcons.KeyboardArrowDown, "Свернуть плеер", Modifier.size(32.dp)) }
                 // Under the heading: the service and the list the track plays from, a playlist, the mix, a search or «Загрузки».
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Сейчас играет", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Text(if (uncensored) "Сейчас играет без цензуры" else "Сейчас играет", style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant)
                     if (from != null || service != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (service != null) ServiceBadge(service, Modifier.padding(end = 6.dp))
