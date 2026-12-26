@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
-const RELEASES: &str = "https://github.com/tandefal/vk-music-android/releases";
+const RELEASES: &str = "https://github.com/tandefal/MusicHub/releases";
 /// GitHub sends to its storage for the files.
 const HOSTS: &[&str] = &["github.com", "githubusercontent.com"];
 const AGENT: &str = "MusicHub";

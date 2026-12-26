@@ -37,7 +37,7 @@ use vk::Vk;
 use yandex::Yandex;
 use youtube::Youtube;
 
-const PAGE_OF_APP: &str = "https://github.com/tandefal/vk-music-android";
+const PAGE_OF_APP: &str = "https://github.com/tandefal/MusicHub";
 
 struct Hub {
     folder: PathBuf,

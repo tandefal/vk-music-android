@@ -13,3 +13,9 @@
 
 - 114 JVM tests passed, including absent, invalid and valid downloaded configuration lists. Lint and debug APK build succeeded.
 - Xiaomi Android 15 Wi-Fi instrumentation: persisted warning state changed from 0 to 37 strategies on refresh, chart published and cleared loading/attempt state and returned 19 rows, search returned 20, playback advanced 1757 ms, full audio download 10271496 bytes. Kiosk remained locked. Tests exercised the same state consumed by the UI; physical screen layout and a real mobile-network transition were not checked.
+
+## 26.12.2026 — повторная проверка входа и обновлений
+
+- В Android 36 x86_64 (одноразовый read-only эмулятор) временно проверен официальный ByeDPI v0.17.3 x86_64, архив которого совпал с опубликованным SHA-256. Нативный SOCKS с именем accounts.google.com вернул ошибку 04, с IP из Android DNS установил TLS 1.3. Поэтому в приложение добавлен локальный HTTPS CONNECT-адаптер с разрешением имён через активную сеть Android, разрешёнными доменами Google/YouTube и передачей числовых адресов в SOCKS. В APK по-прежнему только исходный ARM64 ByeDPI.
+- В финальной APK на том же эмуляторе кнопка «Войти в YouTube» открыла настоящую форму Google (HTTP 302 пробы, до семи установленных локальных соединений с ByeDPI). После «К музыке» исчезли оба слушающих порта и процесс ByeDPI, настройки остались доступны. Реальные логин, пароль и редирект после входа не проверялись. Независимая проба YouTube generate_204 на сети эмулятора давала тайм-аут, поэтому не блокирует форму Google; prior API-конфигурация остаётся предпочтительной.
+- 152 модульных теста Android без ошибок, lintDebug и assembleDebug прошли. Кнопка «Проверить обновление» после закрытия входа показала «Обновлений нет» в версии 0.9.0. Полные APK и EXE выпуска скачаны по старому и новому адресу GitHub, все четыре SHA-256 совпали с манифестами. В Windows-коде изменены только две строки адресов; сборка Windows не запускалась (Docker не запущен).

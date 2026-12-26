@@ -23,6 +23,8 @@ import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal class YouTubeConfigurationUnavailable(cause: Throwable? = null) : IOException(MESSAGE, cause) {
     companion object {
@@ -92,7 +94,7 @@ internal object YouTubeTransport {
     /** Rotation across the downloaded list; remember only a profile which delivered the requested bytes. */
     private class Selection(context: Context, private val key: String, private val options: List<ByeDpiConfigs.Strategy>) {
         private val prefs = context.getSharedPreferences("youtube-strategy-history", Context.MODE_PRIVATE)
-        fun order(): List<ByeDpiConfigs.Strategy> = strategyOrder(options,prefs.getString("$key-winner",null),prefs.getInt("$key-index",0))
+        fun order(preferred: String? = null): List<ByeDpiConfigs.Strategy> = strategyOrder(options,prefs.getString("$key-winner",preferred),prefs.getInt("$key-index",0))
         fun failure(s: ByeDpiConfigs.Strategy) {
             val edit = prefs.edit().putInt("$key-index", (options.indexOf(s)+1).coerceAtLeast(0))
             if (prefs.getString("$key-winner", null) == s.id) edit.remove("$key-winner")
@@ -126,19 +128,19 @@ internal object YouTubeTransport {
     }
 
     /** A short-lived loopback-only process on a random port; never uses a system proxy. */
-    private class LocalProxy(private val process: Process, val endpoint: InetSocketAddress) : Closeable {
+    internal class LocalProxy(private val process: Process, val endpoint: InetSocketAddress) : Closeable {
         override fun close() {
             process.destroy()
             runCatching { if (!process.waitFor(150,TimeUnit.MILLISECONDS)) process.destroyForcibly() }
         }
     }
 
-    private fun startProxy(binary: File, profile: ByeDpiConfigs.Strategy, host: String): LocalProxy {
+    private fun startProxy(binary: File, profile: ByeDpiConfigs.Strategy, host: String, login: Boolean = false): LocalProxy {
         val loop = InetAddress.getByName("127.0.0.1")
         if (!allowed(URI("https://$host/"))) throw IOException("Invalid proxy destination")
         val port = ServerSocket().use { reserve -> reserve.bind(InetSocketAddress(loop,0)); reserve.localPort }
-        val cmd = mutableListOf(binary.absolutePath,"-i","127.0.0.1","-p",port.toString(),"-c","2","-N","-U")
-        cmd += profile.args.map { if (it == "{sni}") host else it }
+        val cmd = mutableListOf(binary.absolutePath,"-i","127.0.0.1","-p",port.toString(),"-c",if (login) "64" else "2","-N","-U")
+        cmd += profile.args.map { if (it == "{sni}") (if (login) "www.google.com" else host) else it }
         val process = ProcessBuilder(cmd).redirectOutput(File("/dev/null")).redirectError(File("/dev/null")).start()
         val proxy = LocalProxy(process, InetSocketAddress(loop,port))
         try {
@@ -152,6 +154,66 @@ internal object YouTubeTransport {
             } while (SystemClock.elapsedRealtime()<limit)
             throw IOException("ByeDPI startup timed out")
         } catch (e: Exception) { proxy.close(); throw IOException("Local proxy unavailable",e) }
+    }
+
+    // WebView's reverse bypass list must match exact domains and their subdomains, never unrelated hosts.
+    internal val loginProxyRules = YouTubeLoginTunnel.domains
+        .flatMap { listOf(it, "*.$it") }
+
+    /** A sign-in needs one SOCKS process for the whole interactive session, unlike individual API requests. */
+    suspend fun loginProxy(context: Context, progress: YouTubeConnectionProgress): YouTubeLoginTunnel? {
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libbyedpi.so")
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        if (!shouldUseByeDpi(activeVpn(cm), binary.canExecute())) return null
+        val network = cm.activeNetwork ?: throw IOException("No active network")
+        val options = ByeDpiConfigs.strategies(context)
+        val networkKey = key(context, cm, network, false)
+        val selection = Selection(context, "$networkKey-login", options)
+        val preferred = Selection(context, networkKey, options).order().firstOrNull()?.id
+        val order = selection.order(preferred).take(6)
+        val deadline = SystemClock.elapsedRealtime() + 40_000
+        try {
+            for ((index, profile) in order.withIndex()) {
+                coroutineContext.ensureActive()
+                if (activeVpn(cm) || cm.activeNetwork != network) throw IOException("YouTube network changed")
+                if (SystemClock.elapsedRealtime() >= deadline) break
+                progress.checking(index + 1, order.size)
+                var local: LocalProxy? = null
+                var tunnel: YouTubeLoginTunnel? = null
+                var client: OkHttpClient? = null
+                var keep = false
+                try {
+                    local = startProxy(binary, profile, "www.youtube.com", login = true)
+                    tunnel = YouTubeLoginTunnel(network, local)
+                    val probe = OkHttpClient.Builder().proxy(Proxy(Proxy.Type.HTTP, tunnel.endpoint))
+                        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+                        .connectTimeout(4, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS).build()
+                    client = probe
+                    fun opens(url: String, label: String): Boolean =
+                        probe.newCall(Request.Builder().url(url).build()).execute().use {
+                            Log.i(TAG, "YouTube login probe $label HTTP " + it.code)
+                            // A verified Google TLS response proves reachability, even if an unauthenticated probe is refused.
+                            it.code in 200..499
+                        }
+                    // The remembered API strategy is preferred. Do not block Google's sign-in form on
+                    // a separate YouTube health check: the final redirect is handled by the real WebView.
+                    if (!opens(YOUTUBE_LOGIN_URL, "account")) throw IOException("Sign-in endpoint unavailable")
+                    coroutineContext.ensureActive()
+                    if (activeVpn(cm) || cm.activeNetwork != network) throw IOException("YouTube network changed")
+                    selection.success(profile)
+                    keep = true
+                    return tunnel
+                } catch (e: IOException) {
+                    Log.i(TAG, "YouTube login probe failed: " + e.javaClass.simpleName)
+                    selection.failure(profile)
+                } finally {
+                    client?.connectionPool?.evictAll()
+                    client?.dispatcher?.executorService?.shutdown()
+                    if (!keep) { if (tunnel != null) tunnel.close() else local?.close() }
+                }
+            }
+            throw YouTubeConfigurationUnavailable()
+        } finally { progress.clear() }
     }
 
     /** OkHttp resolves using Android's actual network and gives the SOCKS socket a numeric address;

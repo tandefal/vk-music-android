@@ -18,15 +18,14 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
@@ -36,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import local.vkprototype.modules.MusicService
@@ -44,6 +46,18 @@ import local.vkprototype.ymusic.YANDEX_LOGIN_URL
 import local.vkprototype.ymusic.yandexToken
 import local.vkprototype.ytmusic.YOUTUBE_LOGIN_URL
 import local.vkprototype.ytmusic.youtubeCookie
+import local.vkprototype.ytmusic.YouTubeConnectionProgress
+import local.vkprototype.ytmusic.YouTubeTransport
+import local.vkprototype.ytmusic.YouTubeLoginTunnel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 /** The color of the service's mark and of what is drawn on it. */
 private val MusicService.color: Color get() = when (this) {
@@ -157,19 +171,91 @@ private fun signInPages(service: MusicService): SignInPages? = when (service) {
 private fun ownCookies(view: WebView): CookieManager? =
     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) WebViewCompat.getProfile(view).cookieManager else null
 
+// ProxyController is process-wide. Only one sign-in may own it, including asynchronous cleanup.
+private val youtubeLoginLock = Mutex()
+
 /** The sign-in pages of a module; [onCredential] gets what its client signs the requests with. */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
 @Composable
 internal fun ModuleLogin(service: MusicService, onCredential: (String) -> Unit, onCancel: () -> Unit) {
     val pages = signInPages(service) ?: return
     val deliver by rememberUpdatedState(onCredential)
+    val context = LocalContext.current.applicationContext
+    val isYouTube = service == MusicService.YOUTUBE
+    val progress = remember(service) { YouTubeConnectionProgress() }
+    var ready by remember(service) { mutableStateOf(!isYouTube) }
+    var error by remember(service) { mutableStateOf<String?>(null) }
+    var retry by remember(service) { mutableIntStateOf(0) }
+    var direct by remember(service) { mutableStateOf(false) }
+    LaunchedEffect(service, retry, direct) {
+        if (!isYouTube) return@LaunchedEffect
+        ready = false
+        error = null
+        youtubeLoginLock.withLock {
+            if (direct) {
+                ready = true
+                return@withLock
+            }
+            var local: YouTubeLoginTunnel? = null
+            var installed = false
+            try {
+                withContext(Dispatchers.IO) { local = YouTubeTransport.loginProxy(context, progress) }
+                local?.let { proxy ->
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) ||
+                        !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) {
+                        error = "Обновите Android System WebView или включите VPN для входа в YouTube"
+                        return@withLock
+                    }
+                    val config = ProxyConfig.Builder()
+                        .addProxyRule("http://127.0.0.1:" + proxy.endpoint.port, ProxyConfig.MATCH_HTTPS)
+                        .setReverseBypassEnabled(true)
+                        .apply { YouTubeTransport.loginProxyRules.forEach { addBypassRule(it) } }
+                        .build()
+                    installed = true
+                    // Do not load the first page until Chromium has applied the proxy.
+                    withContext(NonCancellable) {
+                        suspendCoroutine<Unit> { done ->
+                            ProxyController.getInstance().setProxyOverride(config, ContextCompat.getMainExecutor(context)) { done.resume(Unit) }
+                        }
+                    }
+                }
+                ready = true
+                awaitCancellation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Не удалось подключиться для входа в YouTube. Попробуйте ещё раз или обновите конфигурации YouTube"
+            } finally {
+                withContext(NonCancellable) {
+                    try {
+                        if (installed) suspendCoroutine<Unit> { done ->
+                            ProxyController.getInstance().clearProxyOverride(ContextCompat.getMainExecutor(context)) { done.resume(Unit) }
+                        }
+                    } finally {
+                        withContext(Dispatchers.IO) { local?.close() }
+                    }
+                }
+            }
+        }
+    }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(service.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton(onClick = onCancel) { Text("К музыке") }
             }
-            AndroidView(
+            if (!ready) {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (error == null) CircularProgressIndicator()
+                        Text(error ?: progress.attempt.value ?: "Подключаем YouTube для входа…")
+                        if (error != null) {
+                            Button(onClick = { error = null; direct = false; retry++ }) { Text("Повторить") }
+                            TextButton(onClick = { error = null; direct = true; retry++ }) { Text("Войти напрямую") }
+                        }
+                    }
+                }
+            } else AndroidView(
                 factory = { context ->
                     WebView(context).apply {
                         // Without it the page takes the window for one of no height, and a form pinned to its edges folds into nothing.

@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
 }
 
-val releaseRepository = providers.gradleProperty("vkReleaseRepository").orElse("tandefal/vk-music-android").get()
+val releaseRepository = providers.gradleProperty("vkReleaseRepository").orElse("tandefal/MusicHub").get()
 require(releaseRepository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
 
 android {
@@ -15,8 +15,8 @@ android {
         applicationId = "local.vkprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.9.0"
+        versionCode = 29
+        versionName = "0.9.1"
         testInstrumentationRunner = "local.vkprototype.YouTubeInstrumentation"
         buildConfigField("String", "RELEASE_REPOSITORY", "\"$releaseRepository\"")
     }

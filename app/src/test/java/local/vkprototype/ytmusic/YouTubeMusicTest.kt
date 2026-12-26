@@ -415,6 +415,27 @@ class YouTubeMusicTest {
         assertFalse(YouTubeTransport.allowed(URI("https://music.yandex.ru/")))
         assertFalse(YouTubeTransport.allowed(URI("http://www.youtube.com/")))
     }
+    @Test fun loginProxyRoutesOnlyGoogleAndYouTubeDomains() {
+        val rules = YouTubeTransport.loginProxyRules
+        fun routed(host: String) = rules.any { rule ->
+            if (rule.startsWith("*.")) host.endsWith(rule.drop(1)) else host == rule
+        }
+        for (host in listOf("accounts.google.com", "www.youtube.com", "music.youtube.com", "ssl.gstatic.com", "google.com", "www.recaptcha.net"))
+            assertTrue(host, routed(host))
+        for (host in listOf("vk.com", "vk.ru", "music.yandex.ru", "youtube.com.evil.example", "notgoogle.com"))
+            assertFalse(host, routed(host))
+        assertFalse(YouTubeTransport.allowed(URI("https://accounts.google.com/")))
+    }
+
+    @Test fun loginConnectAcceptsOnlyHttpsGoogleAndYouTube() {
+        assertEquals("accounts.google.com", YouTubeLoginTunnel.connectHost("CONNECT accounts.google.com:443 HTTP/1.1"))
+        assertEquals("www.youtube.com", YouTubeLoginTunnel.connectHost("CONNECT WWW.YouTube.COM:443 HTTP/1.0"))
+        for (host in listOf("vk.com:443", "music.yandex.ru:443", "notgoogle.com:443", "youtube.com.evil.example:443",
+            "accounts.google.com:80", "accounts.google.com:443/path", "user@accounts.google.com:443", "127.0.0.1:443"))
+            assertNull(host, YouTubeLoginTunnel.connectHost("CONNECT $host HTTP/1.1"))
+        assertNull(YouTubeLoginTunnel.connectHost("GET https://accounts.google.com/ HTTP/1.1"))
+    }
+
     @Test fun vpnDisablesHydra() {
         assertFalse(YouTubeTransport.shouldUseByeDpi(true, true))
         assertTrue(YouTubeTransport.shouldUseByeDpi(false, true))

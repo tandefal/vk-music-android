@@ -2,7 +2,7 @@
 
 Музыка VK, Яндекса и YouTube в одном окне: та же, что в [Android-версии](../README.md). Для Windows 11 и Windows 10.
 
-**[Скачать MusicHub.exe](https://github.com/tandefal/vk-music-android/releases/latest/download/MusicHub.exe)**
+**[Скачать MusicHub.exe](https://github.com/tandefal/MusicHub/releases/latest/download/MusicHub.exe)**
 
 - **Две темы.** «Жидкое стекло» — стиль Android-версии, «Неон» — по концепту. У каждой свои значки и акцентные цвета, обе бывают тёмными и светлыми. Меняются в настройках, а тёмная и светлая схема — ещё и кнопкой внизу меню.
 - **Главная.** VK Микс, Моя волна, YouTube Микс и чарт на живом фоне, который пульсирует в такт басам. Ниже рекомендации и недавно прослушанное.
