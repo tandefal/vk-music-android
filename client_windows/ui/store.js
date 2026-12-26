@@ -54,9 +54,12 @@ export function complain(error, retry) {
   else toast(error?.message ?? String(error), retry && 'Повторить', retry);
 }
 
-/** One list of a service, which grows page by page. */
+/** One list of a service, which grows page by page. An artist has a `title`, a `cover` and `cards` of albums, a search `cards` of artists. */
 export class List {
   tracks = [];
+  title = null;
+  cover = null;
+  cards = [];
   next = null;
   total = null;
   error = null;
@@ -93,7 +96,7 @@ export class List {
       this.next = page.next;
       this.total = page.total ?? this.total;
       this.error = null;
-      if (!more) this.at = Date.now();
+      if (!more) Object.assign(this, { title: page.title, cover: page.cover, cards: page.cards, at: Date.now() });
       page.tracks.filter((track) => track.liked || source === 'collection').flatMap(marks).forEach((mark) => state.liked.add(mark));
     } catch (error) {
       this.error = { ...error, service };
@@ -120,28 +123,31 @@ export function list(service, source, query = '') {
   return lists.get(name);
 }
 
-/** The playlists of an account: { items, loading, error }. After an error only `again` asks at once: the pages draw them often. */
+/** Tiles of a service: the playlists of an account, its friends or the people found. { items, loading, error }. After an error only
+ *  `again` asks at once: the pages draw them often. */
 const folders = new Map();
-export function folder(service, again) {
-  const known = folders.get(service);
+export function folder(service, again, command = 'playlists', args = { service }) {
+  const name = `${service}|${command}|${args.text}`;
+  const known = folders.get(name);
   if (state.settings.offline || (known && (known.loading || (!again && Date.now() - known.at < 60_000)))) return known ?? { items: [] };
   const fresh = { items: known?.items ?? [], loading: true, error: null, at: Date.now() };
-  folders.set(service, fresh);
-  invoke('playlists', { service })
+  folders.set(name, fresh);
+  invoke(command, args)
     .then((items) => { fresh.items = items; }, (error) => { fresh.error = { ...error, service }; fresh.items = []; })
     .finally(() => { fresh.loading = false; emit('folders'); });
   return fresh;
 }
 
 function forgetLists(service) {
-  [...lists.keys()].filter((name) => name.startsWith(service)).forEach((name) => lists.delete(name));
-  folders.delete(service);
+  for (const known of [lists, folders]) [...known.keys()].filter((name) => name.startsWith(service)).forEach((name) => known.delete(name));
 }
 
 /** VK keeps a liked track as a copy with a key of its own, so its shared id counts too. */
 const marks = (track) => (track.trackId ? [track.key, `vk#${track.trackId}`] : [track.key]);
 export const same = (a, b) => marks(a).some((mark) => marks(b).includes(mark));
 export const isLiked = (track) => marks(track).some((mark) => state.liked.has(mark));
+/** Yandex takes no likes for a track it has removed; the base of the originals numbers those with 15 digits. */
+export const likeable = (track) => !/^ym:\d{13,}$/.test(track.key);
 
 export async function toggleLike(track) {
   const service = serviceOf(track);
@@ -217,6 +223,8 @@ export function setService(service) {
 
 /** Tracks already on the screen learn that the base of originals has come or was switched off. */
 export async function markOriginals() {
+  // The base also puts back what Yandex has removed, so these lists are asked for anew. Without the base nothing of that stays.
+  lists.forEach((list, name) => { if (/^yandex\|(search|artist|album)\|/.test(name)) Object.assign(list, { at: 0 }, !state.settings.uncensored && { tracks: [], cards: [] }); });
   const all = [...lists.values()].flatMap((list) => list.tracks).concat(state.history, state.playlists.flatMap((playlist) => playlist.tracks));
   const found = await invoke('mark', { tracks: all });
   all.forEach((track, at) => { track.original = found[at]; });

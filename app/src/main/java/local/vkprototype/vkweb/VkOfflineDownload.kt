@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import local.vkprototype.data.COVER_HOSTS
+import local.vkprototype.data.COVER_LIMIT
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayOutputStream
@@ -21,7 +22,7 @@ import kotlin.math.abs
 internal suspend fun downloadCover(url: String?, cover: File, userAgent: String) {
     val picture = url?.let { offlineUrl(it, COVER_HOSTS) } ?: return
     try {
-        downloadFile(picture, cover, listOf("image/"), 2_000_000, userAgent)
+        downloadFile(picture, cover, listOf("image/"), COVER_LIMIT.toLong(), userAgent)
     } catch (_: IOException) {
         cover.delete()
     }

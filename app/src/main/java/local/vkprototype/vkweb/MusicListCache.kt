@@ -7,9 +7,9 @@ internal data class MusicListKey(val source: MusicSource, val query: String = ""
     companion object {
         fun of(source: MusicSource, query: String = "") = MusicListKey(source, when (source) {
             MusicSource.SEARCH -> query.trim().take(160)
-            // The mix settings go with every batch of the mix, and a playlist is its key.
-            MusicSource.MIX, MusicSource.PLAYLIST -> query
-            else -> ""
+            MusicSource.COLLECTION, MusicSource.CHART -> ""
+            // The mix settings go with every batch of the mix; a playlist and the pages over the tabs are their ids.
+            else -> query
         })
     }
 }
@@ -70,7 +70,7 @@ internal class MusicListCache {
     }
 
     fun put(
-        key: MusicListKey, snapshot: MusicSnapshot, now: Long, refreshed: Boolean, keep: MusicListKey? = null,
+        key: MusicListKey, snapshot: MusicSnapshot, now: Long, refreshed: Boolean, keep: List<MusicListKey?> = emptyList(),
     ) {
         val existing = entries[key]
         val expiry = when {
@@ -83,7 +83,7 @@ internal class MusicListCache {
         failures.remove(key)
         if (existing == entry) return
         if (refreshed) {
-            entries.entries.filter { it.key != key && it.key != keep && it.value.expiresAt <= now }
+            entries.entries.filter { it.key != key && it.key !in keep && it.value.expiresAt <= now }
                 .map { it.key }.forEach(entries::remove)
             retryAt.remove(key)
         }

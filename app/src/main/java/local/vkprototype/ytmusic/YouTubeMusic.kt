@@ -17,6 +17,7 @@ import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.VkCursor
 import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.VkStream
+import java.io.IOException
 
 /** The id of the playlist YouTube keeps the likes in. */
 private const val LIKES = "LL"
@@ -80,6 +81,7 @@ internal class YouTubeMusic(context: Context, scope: CoroutineScope) :
                     MusicSource.CHART -> client.chart()
                     MusicSource.SEARCH -> client.search(key.query, next)
                     MusicSource.COLLECTION, MusicSource.PLAYLIST -> client.playlist(key.query.ifEmpty { LIKES }, next)
+                    else -> throw IOException("YouTube has no pages of artists here")
                 }
             }
         }

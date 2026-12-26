@@ -171,9 +171,27 @@ class MusicListCacheTest {
         val collectionKey = MusicListKey.of(MusicSource.COLLECTION)
         cache.put(searchKey, search, now = 1_000, refreshed = true)
         cache.put(collectionKey, MusicSnapshot(MusicSource.COLLECTION, "", emptyList(), null),
-            now = 62_000, refreshed = true, keep = searchKey)
+            now = 62_000, refreshed = true, keep = listOf(searchKey))
 
         assertEquals(search, cache.snapshot(searchKey))
         assertTrue(cache.canRequest(searchKey, 62_001))
+    }
+
+    @Test fun theListsUnderAPageStayForBackHoweverOld() {
+        val artist = MusicListKey(MusicSource.ARTIST, "justice")
+        val album = MusicListKey(MusicSource.ALBUM, "-2000144539_144539_b2")
+        val search = MusicListKey.of(MusicSource.SEARCH, "jazz")
+        val head = ListHead("Justice", null, listOf(MusicCard(album, "Woman", "2016")))
+        fun put(key: MusicListKey, now: Long, keep: List<MusicListKey?>) =
+            cache.put(key, MusicSnapshot(key.source, key.query, listOf(row), null, head = head.takeIf { key == artist }), now, refreshed = true, keep = keep)
+        put(search, 1_000, listOf(search))
+        put(artist, 2_000, listOf(search, artist))
+        put(album, 200_000, listOf(search, artist, album))
+        assertEquals(head, cache.snapshot(artist)?.head)
+        assertNotNull(cache.snapshot(search))
+        // Closed, they go with the next list like any other.
+        put(key, 300_000, listOf(key))
+        assertNull(cache.snapshot(artist))
+        assertNull(cache.snapshot(search))
     }
 }

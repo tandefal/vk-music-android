@@ -283,7 +283,7 @@ async fn mark(hub: State<'_, Hub>, tracks: Vec<Track>) -> Result<Vec<bool>> {
 }
 
 #[tauri::command]
-async fn playlists(app: AppHandle, hub: State<'_, Hub>, service: Service) -> Result<Vec<Playlist>> {
+async fn playlists(app: AppHandle, hub: State<'_, Hub>, service: Service) -> Result<Vec<Card>> {
     hub.online()?;
     let found = match service {
         Service::Vk => hub.vk.playlists(&app).await,
@@ -291,6 +291,20 @@ async fn playlists(app: AppHandle, hub: State<'_, Hub>, service: Service) -> Res
         Service::Youtube => hub.youtube.playlists().await,
     };
     hub.settle(service, found)
+}
+
+/// The friends of the account in VK, the only service that has them.
+#[tauri::command]
+async fn friends(app: AppHandle, hub: State<'_, Hub>) -> Result<Vec<Card>> {
+    hub.online()?;
+    hub.vk.friends(&app).await
+}
+
+/// People of VK by a name, a link or an id.
+#[tauri::command]
+async fn people(app: AppHandle, hub: State<'_, Hub>, text: String) -> Result<Vec<Card>> {
+    hub.online()?;
+    hub.vk.people(&app, text.trim()).await
 }
 
 /// The keys of all liked tracks, when the service gives them at once.
@@ -522,9 +536,9 @@ fn main() {
         _ => {}
     })
     .invoke_handler(tauri::generate_handler![
-        start, account, list, mark, playlists, likes, like, prepare, lyrics, save, saved, remove, change, keep_playlists, pick_folder, sign_in, sign_out,
-        reveal, open_page, check_update, load_update, window::set_mini, window::fade, tray::report, tray::playing, tray::choose, install::plan,
-        install::install, install::finish, install::restart
+        start, account, list, mark, playlists, friends, people, likes, like, prepare, lyrics, save, saved, remove, change, keep_playlists, pick_folder,
+        sign_in, sign_out, reveal, open_page, check_update, load_update, window::set_mini, window::fade, tray::report, tray::playing, tray::choose,
+        install::plan, install::install, install::finish, install::restart
     ])
     .build(tauri::generate_context!())
     .expect("MusicHub не запустился")

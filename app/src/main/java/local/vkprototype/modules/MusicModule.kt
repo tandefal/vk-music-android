@@ -59,6 +59,7 @@ internal abstract class MusicModule<C : Any>(
     open val likedCount: Int? get() = liked.size
     var likePending by mutableStateOf<String?>(null)
         private set
+    // shortcut: the lists of opened pages stay until the sign-out, some 80 KB each; drop the oldest when memory shows it.
     private val lists = mutableStateMapOf<MusicListKey, MusicSnapshot>()
     private val failed = mutableStateMapOf<MusicListKey, Exception>()
     private val expires = mutableMapOf<MusicListKey, Long>()
@@ -149,11 +150,12 @@ internal abstract class MusicModule<C : Any>(
         }
     }
 
-    fun selectList(key: MusicListKey, refresh: Boolean = false) {
+    /** With [back] the user has returned to the list from a page over it, so it stays as it was left, however old. */
+    fun selectList(key: MusicListKey, refresh: Boolean = false, back: Boolean = false) {
         if (!signedIn && needsSignIn(key.source) || key.source == MusicSource.MIX ||
             key.source == MusicSource.SEARCH && key.query.isBlank()) return
         if (key.source == MusicSource.COLLECTION && playlists == null) refresh()
-        val fresh = lists[key] != null && (key.source == MusicSource.SEARCH || SystemClock.elapsedRealtime() < (expires[key] ?: 0))
+        val fresh = lists[key] != null && (back || key.source == MusicSource.SEARCH || SystemClock.elapsedRealtime() < (expires[key] ?: 0))
         if (load?.key == key || !refresh && fresh) return
         start(key, null)
     }
@@ -178,8 +180,9 @@ internal abstract class MusicModule<C : Any>(
         loadJob = scope.launch {
             try {
                 val page = loadVisiblePage(key, cursor)
-                val previous = lists[key]?.rows.takeIf { cursor != null }.orEmpty()
-                lists[key] = MusicSnapshot(key.source, key.query, (previous + page.rows).distinctBy { it.key }, null, page.nextPage)
+                val previous = lists[key].takeIf { cursor != null }
+                lists[key] = MusicSnapshot(key.source, key.query, (previous?.rows.orEmpty() + page.rows).distinctBy { it.key }, null,
+                    page.nextPage, page.head ?: previous?.head)
                 if (cursor == null) expires[key] = SystemClock.elapsedRealtime() + 60_000
             } catch (error: CancellationException) {
                 throw error

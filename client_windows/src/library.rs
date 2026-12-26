@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const COVER_HOSTS: &[&str] = &["vkuserphoto.ru", "userapi.com", "avatars.yandex.net", "music-avatars.music.yandex.net"];
+const COVER_HOSTS: &[&str] = &["vkuserphoto.ru", "userapi.com", "avatars.yandex.net", "music-avatars.music.yandex.net", "s3.spb.sprinthost.ru"];
 
 /// Its `original` tells whether the file is the uncensored recording.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -179,6 +179,17 @@ mod tests {
         assert_eq!(file_name("", " ... "), "Трек");
         assert_eq!(file_name("", "CON"), "_CON");
         assert_eq!(stem("ym:12/../x"), "ym_12____x");
+    }
+
+    #[test]
+    fn reads_what_older_versions_have_saved() {
+        let old = r#"{"key": "1_2", "title": "Ночь", "artist": "А", "album": null, "cover": null, "coverLarge": null, "duration": 61000, "accessKey": null, "trackId": 5,
+            "original": false, "liked": false, "file": "C:\\Music\\a.mp3", "size": 5, "added": 1}"#;
+        let mut saved: Saved = serde_json::from_str(old).unwrap();
+        assert!(saved.track.artists.is_empty() && saved.track.track_id == Some(5));
+        saved.track.artists.push(Artist { id: "7".into(), name: "А".into() });
+        let again: Saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(again.track, saved.track);
     }
 
     #[test]

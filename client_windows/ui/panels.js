@@ -3,8 +3,8 @@ import { clock, h, icon, picture, setIcon, tool } from './dom.js';
 import { accent, accents, setLook, STYLES } from './look.js';
 import * as sound from './player.js';
 import { player } from './player.js';
-import { change, checkAccounts, invoke, on, savedOf, save, serviceOf, SERVICES, signedAs, signIn, signOut, state } from './store.js';
-import { art, badge, beat, coverOf, isOriginal, mark, trackMenu } from './tracks.js';
+import { change, checkAccounts, invoke, likeable, on, savedOf, save, serviceOf, SERVICES, signedAs, signIn, signOut, state } from './store.js';
+import { art, artists, badge, beat, coverOf, isOriginal, mark, trackMenu } from './tracks.js';
 import * as update from './update.js';
 import { wave } from './wave.js';
 
@@ -91,16 +91,18 @@ function seekLine(long) {
   return h('div.seek', now, h('div.slider', hills.canvas, line), all);
 }
 
+/** The icon turns the sound off and on, the slider and the wheel set how loud it is. */
 function volume() {
-  const button = tool('volume-2', 'Выключить звук', () => sound.setVolume(player.volume, !player.muted));
+  // After a slider at zero there is no level to come back to, so it is the middle.
+  const button = tool('volume-2', 'Выключить звук', () => sound.setVolume(player.volume || 0.5, player.volume > 0 && !player.muted));
   const line = h('input', { type: 'range', min: 0, max: 100, 'aria-label': 'Громкость', oninput: () => sound.setVolume(line.value / 100) });
   const draw = () => {
     const level = player.muted ? 0 : player.volume;
     line.value = level * 100;
     line.style.setProperty('--done', `${level * 100}%`);
-    setIcon(button, level === 0 ? 'volume-x' : level < 0.5 ? 'volume-1' : 'volume-2', player.muted ? 'Включить звук' : 'Выключить звук');
+    setIcon(button, level === 0 ? 'volume-x' : level < 0.5 ? 'volume-1' : 'volume-2', level === 0 ? 'Включить звук' : 'Выключить звук');
   };
-  const node = h('div.volume', { onwheel: (event) => sound.setVolume(Math.max(0, Math.min(1, (player.muted ? 0 : player.volume) - Math.sign(event.deltaY) * 0.05))) }, button, line);
+  const node = h('div.volume', { onwheel: (event) => sound.setVolume(Math.max(0, Math.min(100, line.value - Math.sign(event.deltaY) * 5)) / 100) }, button, line);
   on('volume', draw);
   draw();
   return node;
@@ -125,6 +127,7 @@ function keys() {
     all.shuffle.classList.toggle('on', player.shuffle);
     all.repeat.classList.toggle('on', player.repeat !== 'off');
     setIcon(all.repeat, player.repeat === 'one' ? 'repeat-1' : 'repeat', { off: 'Повторять очередь', all: 'Повторять один трек', one: 'Не повторять' }[player.repeat]);
+    all.heart.hidden = !likeable(track);
     all.heart.classList.toggle('on', sound.currentLiked());
     setIcon(all.heart, 'heart', sound.currentLiked() ? 'Больше не нравится' : 'Мне нравится', sound.currentLiked());
     const part = state.coming.get(track.key);
@@ -148,14 +151,15 @@ export function bar(host, { open, mini }) {
   const cover = h('div');
   const { shuffle, back, play, next, repeat, heart, save } = keys();
   for (const button of [shuffle, repeat]) button.classList.add('extra');
-  const now = h('button.now', { type: 'button', title: 'Открыть плеер', onclick: open, oncontextmenu: (event) => trackMenu(event, player.track) }, cover, names);
+  // Not a button, for there are links in it; the keyboard has the button at the end of the bar.
+  const now = h('div.now', { title: 'Открыть плеер', onclick: (event) => event.target.closest('a') || open(), oncontextmenu: (event) => trackMenu(event, player.track) }, cover, names);
   host.append(now, h('div.middle', h('div.keys', shuffle, back, play, next, repeat), seekLine()), h('div.right', heart, save, volume(), tool('picture-in-picture-2', 'Маленький плеер поверх окон', mini), tool('maximize-2', 'Открыть плеер', open)));
   on('track marks', () => {
     const { track } = player;
     host.hidden = !track;
     if (!track) return;
     cover.replaceChildren(art(picture(coverOf(track)), track));
-    names.replaceChildren(h('div.title', title()), h('div.by.cut', track.artist));
+    names.replaceChildren(h('div.title', title()), h('div.by.cut', artists(track)));
   });
 }
 
@@ -251,8 +255,8 @@ function queue() {
   const host = h('ol.ahead');
   const draw = () => host.replaceChildren(...player.queue.slice(player.at, player.at + 100).map((track, step) => {
     const place = player.at + step;
-    return h(step ? 'li' : 'li.on', { tabIndex: 0, onclick: (event) => !event.target.closest('button') && (step ? sound.jump(place) : sound.toggle()), onkeydown: (event) => event.key === 'Enter' && event.target === event.currentTarget && event.target.click(), oncontextmenu: (event) => trackMenu(event, track) },
-      picture(coverOf(track)), h('div.texts', h('div.title', h('span.cut', track.title), badge(isOriginal(track))), h('div.by.cut', track.artist)),
+    return h(step ? 'li' : 'li.on', { tabIndex: 0, onclick: (event) => !event.target.closest('button, a') && (step ? sound.jump(place) : sound.toggle()), onkeydown: (event) => event.key === 'Enter' && event.target === event.currentTarget && event.target.click(), oncontextmenu: (event) => trackMenu(event, track) },
+      picture(coverOf(track)), h('div.texts', h('div.title', h('span.cut', track.title), badge(isOriginal(track))), h('div.by.cut', artists(track))),
       step ? tool('x', 'Убрать из очереди', () => sound.removeAt(player.queue.indexOf(track))) : beat());
   }));
   return { host, draw };
@@ -288,8 +292,10 @@ export function full(host, { close, mini, screen }) {
   host.append(backdrop, h('div.stage', drag, h('div.grip.only-mini', { title: 'Перетащить' }, icon('grip')),
     h('div.top', drag, h('div.brand', drag, h('img', { src: 'logo.png', alt: '' }), h('span', 'MusicHub')), tool('picture-in-picture-2', 'Вернуть большое окно', mini, 'button.ghost.only-mini'), tool('chevron-down', 'Свернуть плеер', close)),
     h('div.big', drag, cover, h('div.info', drag, name, artist, from, bars.canvas, seekLine(true),
-      h('div.keys', h('div.extra', shuffle), h('div', back, play, next), h('div.extra', repeat), h('div', heart, save, tool('ellipsis', 'Ещё', (event) => trackMenu(event, player.track), 'button.ghost.extra')))), words.host),
+      h('div.keys', h('div.extra', shuffle), h('div', back, play, next), h('div.extra', repeat), h('div.only-mini', volume()), h('div', heart, save, tool('ellipsis', 'Ещё', (event) => trackMenu(event, player.track), 'button.ghost.extra')))), words.host),
     h('div.bottom', tool('sliders-vertical', 'Эквалайзер', tones.toggle), volume()), tones.host), list);
+  // The small player is dragged by any place, so the names lead nowhere there.
+  const sign = () => artist.replaceChildren(...(document.body.classList.contains('mini') ? [player.track.artist] : artists(player.track)));
   const draw = () => {
     const { track } = player;
     if (!track || host.hidden) return;
@@ -300,12 +306,13 @@ export function full(host, { close, mini, screen }) {
     cover.replaceWith(fresh);
     cover = fresh;
     name.replaceChildren(...title().filter(Boolean));
-    artist.textContent = track.artist;
+    sign();
     from.replaceChildren(mark(serviceOf(track)), player.from?.title ?? SERVICES[serviceOf(track)].full);
     ahead.draw();
     words.load();
   };
   on('track marks', () => draw());
+  on('mini', sign);
   on('queue', () => host.hidden || ahead.draw());
   on('time', () => host.hidden || words.follow());
   addEventListener('pointerdown', (event) => {

@@ -2,13 +2,23 @@ package local.vkprototype.ymusic
 
 import local.vkprototype.modules.Lyrics
 import local.vkprototype.modules.MusicService
+import local.vkprototype.modules.OriginalAlbum
 import local.vkprototype.modules.Originals
 import local.vkprototype.modules.Playlist
 import local.vkprototype.modules.ServiceLoginRequired
 import local.vkprototype.modules.ServiceRefusal
+import local.vkprototype.modules.isRemoved
 import local.vkprototype.modules.lrcLyrics
+import local.vkprototype.modules.objects
 import local.vkprototype.modules.plainLyrics
+import local.vkprototype.modules.serviceId
+import local.vkprototype.vkweb.ListHead
+import local.vkprototype.vkweb.MusicArtist
+import local.vkprototype.vkweb.MusicCard
+import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
+import local.vkprototype.vkweb.MusicSource
+import local.vkprototype.vkweb.VkListPage
 import local.vkprototype.vkweb.offlineUrl
 import org.json.JSONArray
 import org.json.JSONException
@@ -30,6 +40,13 @@ internal class YandexPlusRequired : ServiceRefusal("Для полных трек
 internal data class YandexAccount(val uid: Long, val login: String, val plus: Boolean)
 internal class YandexWave(val session: String, val rows: List<MusicRow>)
 
+/**
+ * A list known by the ids of its tracks, with the [head] of its page. [covers] are the pictures of the albums the base of
+ * originals knows, by track: the base leaves out those Yandex Music still has, and a track someone has uploaded there again
+ * comes with a picture of theirs.
+ */
+internal class YandexIds(val ids: List<String>, val head: ListHead? = null, val covers: Map<String, String?> = emptyMap())
+
 // The Yandex Music app's own sign-in: Yandex ID returns the token in the fragment of a music.yandex.ru link.
 internal const val YANDEX_LOGIN_URL =
     "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
@@ -39,6 +56,7 @@ internal val YANDEX_HOSTS = setOf("yandex.net", "yandex.ru")
 internal val YANDEX_COVER_HOSTS = setOf("avatars.yandex.net", "music-avatars.music.yandex.net")
 private const val API = "https://api.music.yandex.net"
 private val trackId = Regex("[A-Za-z0-9_-]{1,64}")
+private val pageId = Regex("[1-9]\\d{0,17}")
 private val waveId = Regex("[A-Za-z0-9_.:-]{1,200}")
 private val tokenPattern = Regex("[A-Za-z0-9_.-]{20,400}")
 private val coverTemplate = Regex("([a-z.-]+)(/[A-Za-z0-9/._-]{1,500})/%%(\\?[0-9]{1,20})?")
@@ -70,9 +88,37 @@ internal class YandexMusicClient(private val token: String, private val original
     fun likedIds(uid: Long): List<String> =
         ids(obj("GET", "/users/$uid/likes/tracks").optJSONObject("library")?.optJSONArray("tracks"))
 
-    fun tracks(ids: List<String>): List<MusicRow> =
-        if (ids.isEmpty()) emptyList()
-        else rows(array("POST", "/tracks", form = "track-ids=${ids.joinToString(",")}&with-positions=false"))
+    /** The tracks of [ids]; those Yandex Music has removed come from the base, as it refuses a request that names one of them. */
+    fun tracks(ids: List<String>): List<MusicRow> {
+        val asked = ids.filterNot(::isRemoved)
+        val rows = if (asked.isEmpty()) emptyList()
+            else rows(array("POST", "/tracks", form = "track-ids=${asked.joinToString(",")}&with-positions=false"))
+        if (asked.size == ids.size) return rows
+        val found = rows.associateBy { it.serviceId }
+        return ids.mapNotNull { originals()?.removed(it) ?: found[it] }
+    }
+
+    /** All the tracks of an artist, and the albums. */
+    fun artist(id: String): YandexIds {
+        val answer = obj("GET", "/artists/${checkedPage(id)}/track-ids-by-rating")
+        val albums = try {
+            // shortcut: the newest hundred albums, ask for the next pages when an older one is missed.
+            obj("GET", "/artists/$id/direct-albums?page=0&page-size=100&sort-by=year").optJSONArray("albums")
+        } catch (error: ServiceRefusal) {
+            throw error
+        } catch (_: IOException) {
+            // The tracks are there all the same.
+            null
+        }
+        return parseYandexArtist(id, answer, albums, originals())
+    }
+
+    fun album(id: String): YandexIds {
+        val known = originals()?.album(id)
+        // Yandex Music knows nothing of an album whose tracks are all removed.
+        val gone = known != null && known.tracks.isNotEmpty() && known.tracks.all(::isRemoved)
+        return parseYandexAlbum(if (gone) null else obj("GET", "/albums/${checkedPage(id)}/with-tracks"), known)
+    }
 
     fun playlists(uid: Long): List<Playlist> =
         parseYandexPlaylists(array("GET", "/users/$uid/playlists/list"), array("GET", "/users/$uid/likes/playlists"))
@@ -82,9 +128,8 @@ internal class YandexMusicClient(private val token: String, private val original
     fun chart(): List<MusicRow> =
         rows(obj("GET", "/landing3/chart/russia").optJSONObject("chart")?.optJSONArray("tracks"), nested = true)
 
-    fun search(text: String): List<MusicRow> = rows(
-        obj("GET", "/search?text=${URLEncoder.encode(text, "UTF-8")}&type=track&page=0")
-            .optJSONObject("tracks")?.optJSONArray("results"))
+    fun search(text: String): VkListPage = parseYandexSearch(text,
+        obj("GET", "/search?text=${URLEncoder.encode(text, "UTF-8")}&type=all&page=0"), originals())
 
     fun like(uid: Long, id: String, add: Boolean) {
         call("POST", "/users/$uid/likes/tracks/${if (add) "add-multiple" else "remove"}", form = "track-ids=${checked(id)}")
@@ -177,12 +222,70 @@ internal class YandexMusicClient(private val token: String, private val original
         }
     }
 
-    private fun checked(id: String) = id.takeIf(trackId::matches) ?: throw IOException("Invalid Yandex track id")
+    private fun checked(id: String) = id.takeIf { trackId.matches(it) && !isRemoved(it) } ?: throw IOException("Invalid Yandex track id")
+
+    private fun checkedPage(id: String) = id.takeIf(pageId::matches) ?: throw IOException("Invalid Yandex page id")
 }
 
 private fun ids(items: JSONArray?): List<String> = (0 until (items?.length() ?: 0)).mapNotNull { index ->
     items?.optJSONObject(index)?.opt("id")?.toString()?.takeIf(trackId::matches)
 }.distinct()
+
+/**
+ * The page of an artist: first the tracks Yandex Music has removed or lists under other artists, then its own; the removed
+ * albums are among the others by year.
+ */
+internal fun parseYandexArtist(id: String, answer: JSONObject, albums: JSONArray?, originals: Originals?): YandexIds {
+    val artist = answer.optJSONObject("artist")
+    val tracks = answer.optJSONArray("tracks")
+    val left = (0 until (tracks?.length() ?: 0)).mapNotNull { tracks?.opt(it)?.toString()?.takeIf(trackId::matches) }
+    val covers = HashMap<String, String?>()
+    val listed = albums.objects().filter { pageId.matches(it.optString("id")) }.map { album ->
+        val key = album.optString("id")
+        val known = originals?.album(key)
+        val cover = known?.cover ?: yandexCover(album.optString("coverUri"))
+        known?.tracks?.associateWithTo(covers) { cover }
+        MusicCard(MusicListKey(MusicSource.ALBUM, key), known?.title ?: yandexTitle(album).orEmpty(), year(album.optString("year")), cover)
+    }
+    val removed = originals?.albumsOf(id).orEmpty().map {
+        MusicCard(MusicListKey(MusicSource.ALBUM, it.id), it.title.orEmpty(), year(it.date), it.cover)
+    }.filter { album -> listed.none { it.list == album.list } }
+    return YandexIds(originals?.tracksOf(id, left) ?: left, ListHead(artist?.optString("name")?.trim()?.ifEmpty { null },
+        yandexCover(artist?.optJSONObject("cover")?.optString("uri")), (listed + removed).sortedByDescending { it.note }), covers)
+}
+
+private fun year(date: String): String = date.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+
+/** An album: in the order of the base when it has one, as Yandex Music keeps no place for the tracks it has removed. */
+internal fun parseYandexAlbum(answer: JSONObject?, known: OriginalAlbum?): YandexIds {
+    val volumes = answer?.optJSONArray("volumes")
+    val given = (0 until (volumes?.length() ?: 0)).flatMap { ids(volumes?.optJSONArray(it)) }
+    val order = known?.tracks.orEmpty().filter(trackId::matches)
+    val cover = known?.cover ?: yandexCover(answer?.optString("coverUri"))
+    return YandexIds((order + given).distinct(), ListHead(known?.title ?: answer?.let(::yandexTitle), cover), order.associateWith { cover })
+}
+
+/** What a search has found: the tracks, and the artists as cards. The base adds those Yandex Music no longer shows. */
+internal fun parseYandexSearch(text: String, answer: JSONObject, originals: Originals?): VkListPage {
+    val (titled, ofArtist) = originals?.search(text) ?: Pair(emptyList(), emptyList())
+    val tracks = parseYandexTracks(answer.optJSONObject("tracks")?.optJSONArray("results"), originals = originals)
+    val artists = answer.optJSONObject("artists")?.optJSONArray("results").objects().filter { pageId.matches(it.optString("id")) }.map {
+        MusicCard(MusicListKey(MusicSource.ARTIST, it.optString("id")), it.optString("name").trim(), "Исполнитель",
+            yandexCover(it.optJSONObject("cover")?.optString("uri")))
+    }
+    val hidden = originals?.artists(text).orEmpty().filter { card -> artists.none { it.list == card.list } }
+    return VkListPage((titled + tracks + ofArtist).mapIndexed { index, row -> row.copy(index = index) }, head = ListHead(cards = hidden + artists))
+}
+
+/** The name of a track or an album, or its [real] one, with the «Remix» or «Deluxe Edition» Yandex Music keeps apart. */
+private fun yandexTitle(json: JSONObject, real: String? = null): String? {
+    val version = json.optString("version").trim()
+    return (real ?: json.optString("title").trim().takeIf(String::isNotEmpty))?.let { if (version.isEmpty()) it else "$it ($version)" }
+}
+
+/** The artists named in a track; one without a number has no page. */
+internal fun yandexArtists(json: JSONObject): List<MusicArtist> = json.optJSONArray("artists").objects()
+    .map { MusicArtist(it.optString("id"), it.optString("name").trim()) }.filter { it.name.isNotEmpty() }
 
 /** Chart and wave items wrap the track in their own object, hence [nested]. */
 internal fun parseYandexTracks(items: JSONArray?, nested: Boolean = false, originals: Originals? = null): List<MusicRow> =
@@ -193,20 +296,16 @@ internal fun parseYandexTracks(items: JSONArray?, nested: Boolean = false, origi
 
 internal fun parseYandexTrack(json: JSONObject?, index: Int, originals: Originals? = null): MusicRow? {
     val id = json?.opt("id")?.toString()?.takeIf(trackId::matches) ?: return null
-    val original = originals?.yandex(id)
     // Tracks that are closed in the region or withdrawn cannot be played, unless there is an original.
-    if (original == null && !json.optBoolean("available", true)) return null
-    val title = original?.title ?: json.optString("title").trim().takeIf(String::isNotEmpty) ?: return null
-    val version = json.optString("version").trim()
-    val artists = json.optJSONArray("artists")
-    val artist = (0 until (artists?.length() ?: 0)).mapNotNull {
-        artists?.optJSONObject(it)?.optString("name")?.trim()?.takeIf(String::isNotEmpty)
-    }.joinToString(", ")
+    if (originals?.yandex(id) == null && !json.optBoolean("available", true)) return null
+    val names = originals?.names(id)
+    val title = yandexTitle(json, names?.title) ?: return null
+    val artists = names?.artists?.ifEmpty { null } ?: yandexArtists(json)
     val duration = json.optLong("durationMs").takeIf { it > 0 }
     val cover = yandexCover(json.optString("coverUri"))
-    return MusicRow(MusicService.YANDEX.prefix + id, index, (if (version.isEmpty()) title else "$title ($version)").take(300), artist.take(300),
+    return MusicRow(MusicService.YANDEX.prefix + id, index, title.take(300), artists.joinToString(", ") { it.name }.take(300),
         duration?.let { String.format(Locale.ROOT, "%d:%02d", it / 60_000, it / 1_000 % 60) }.orEmpty(),
-        cover = cover, durationMs = duration)
+        cover = cover, durationMs = duration, artists = artists.filter { pageId.matches(it.id) }.distinctBy { it.id })
 }
 
 internal fun parseYandexPlaylists(own: JSONArray, liked: JSONArray): List<Playlist> = buildList {

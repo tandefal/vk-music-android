@@ -71,6 +71,8 @@ internal class VkWebSession(
     private var collectionCursor by mutableStateOf<VkCursor?>(null)
     private var mixSettings: MixSettings? = null
     private var requestedList: MusicListKey? = null
+    /** The lists the one on screen was opened over; they stay loaded for Back. */
+    private var listsUnder = emptyList<MusicListKey>()
     private var pendingList: MusicListKey? = null
     private var listLoad by mutableStateOf<ListLoad?>(null)
     private var failedMore by mutableStateOf<MusicListKey?>(null)
@@ -229,13 +231,15 @@ internal class VkWebSession(
 
     fun listFailure(source: MusicSource, query: String): ListFailure? = listCache.failure(MusicListKey.of(source, query))
 
-    fun selectList(source: MusicSource, query: String, refresh: Boolean = false) {
+    /** With [back] the user has returned to the list from a page over it, so it stays as it was left, however old. */
+    fun selectList(source: MusicSource, query: String, refresh: Boolean = false, back: Boolean = false, under: List<MusicListKey> = emptyList()) {
         val key = MusicListKey.of(source, query)
+        listsUnder = under
         // The mix shows no list: its tracks load only when it is played.
         requestedList = key.takeUnless { it.source == MusicSource.MIX || it.source == MusicSource.SEARCH && it.query.isBlank() }
         pendingList = null
         // Reselecting the active search tab keeps its results until the user leaves.
-        val kept = !refresh && key.source == MusicSource.SEARCH && listCache.snapshot(key) != null
+        val kept = !refresh && (back || key.source == MusicSource.SEARCH) && listCache.snapshot(key) != null
         if (refresh && requestedList == key) listCache.retryNow(key)
         if (requestedList != key || kept || !listCache.canRequest(key, SystemClock.elapsedRealtime())) return
         if (listLoad == null) startListLoad(key)
@@ -256,10 +260,10 @@ internal class VkWebSession(
             try {
                 val page = withContext(Dispatchers.IO) { client.load(key, cursor, cookie, userAgent) }
                 if (listLoad !== load) return@launch
-                val previous = listCache.snapshot(key).takeIf { cursor != null }?.rows.orEmpty()
-                val rows = (previous + page.rows).distinctBy { it.key }
-                listCache.put(key, MusicSnapshot(key.source, key.query, rows, null, page.nextPage),
-                    SystemClock.elapsedRealtime(), refreshed = cursor == null, keep = requestedList)
+                val previous = listCache.snapshot(key).takeIf { cursor != null }
+                val rows = (previous?.rows.orEmpty() + page.rows).distinctBy { it.key }
+                listCache.put(key, MusicSnapshot(key.source, key.query, rows, null, page.nextPage, page.head ?: previous?.head),
+                    SystemClock.elapsedRealtime(), refreshed = cursor == null, keep = listsUnder + requestedList)
                 if (key.source == MusicSource.COLLECTION) collectionCursor = page.nextPage
             } catch (_: VkListLoginRequired) {
                 if (listLoad === load) {
@@ -286,7 +290,7 @@ internal class VkWebSession(
     }
 
     private fun failListLoad(load: ListLoad, error: Exception) {
-        listCache.failed(load.key, SystemClock.elapsedRealtime(), listFailure(error))
+        listCache.failed(load.key, SystemClock.elapsedRealtime(), listFailure(error, load.key.source))
         if (load.more) failedMore = load.key
     }
 
@@ -571,11 +575,8 @@ internal class VkWebSession(
 
     fun hasMore(source: MusicSource, query: String): Boolean = nextPage(MusicListKey.of(source, query)) != null
 
-    private fun nextPage(key: MusicListKey): VkCursor? = when (key.source) {
-        MusicSource.COLLECTION -> collectionCursor
-        MusicSource.PLAYLIST -> listCache.snapshot(key)?.nextPage
-        else -> null
-    }
+    private fun nextPage(key: MusicListKey): VkCursor? =
+        if (key.source == MusicSource.COLLECTION) collectionCursor else listCache.snapshot(key)?.nextPage
 
     /**
      * Only the end of the list on screen or «Повторить» after a failed page asks for the page, so it skips the pause after an

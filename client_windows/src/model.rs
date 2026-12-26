@@ -20,14 +20,25 @@ impl Service {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Mix,
     Collection,
     Chart,
     Search,
+    #[default]
     Playlist,
+    Artist,
+    Album,
+    Person,
+}
+
+/// An artist with a page at the service.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Artist {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -36,6 +47,8 @@ pub struct Track {
     pub key: String,
     pub title: String,
     pub artist: String,
+    /// Those of `artist` the service knows; a track somebody has uploaded names none.
+    pub artists: Vec<Artist>,
     pub album: Option<String>,
     pub cover: Option<String>,
     pub cover_large: Option<String>,
@@ -67,17 +80,29 @@ pub struct Page {
     pub tracks: Vec<Track>,
     pub next: Option<String>,
     pub total: Option<u64>,
+    /// What the list is, when the service tells it together with the first tracks.
+    pub title: Option<String>,
+    pub cover: Option<String>,
+    /// The lists this one leads to: artists of a search, albums of an artist, playlists of a person.
+    pub cards: Vec<Card>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-pub struct Playlist {
+/// A tile that opens the list `source` under the query `id`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Card {
+    pub source: Source,
     pub id: String,
     pub title: String,
     pub count: Option<u64>,
     pub cover: Option<String>,
+    /// When an album came out.
+    pub year: Option<u64>,
+    /// The person keeps the music from this account.
+    pub closed: bool,
 }
 
-/// `Fault` is about one track, so the queue may pass over it; the others would meet every next track too.
+/// `Fault` is about one track, so the queue may pass over it; the others would meet every next track too. `Closed` is the music
+/// of a person who does not show it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -85,6 +110,7 @@ pub enum Kind {
     Refusal,
     Network,
     Fault,
+    Closed,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -146,6 +172,18 @@ pub fn id_text(value: &Value) -> Option<String> {
 
 pub fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The services keep «Remix» or «Remastered 2014» apart from the name of a track or an album.
+pub fn titled(title: String, version: &Value) -> String {
+    match text(version) {
+        Some(version) => format!("{title} ({version})"),
+        None => title,
+    }
+}
+
+pub fn artists(list: &Value) -> Vec<Artist> {
+    items(list).iter().filter_map(|artist| Some(Artist { id: id_text(&artist["id"])?, name: text(&artist["name"])? })).collect()
 }
 
 pub fn unique(tracks: impl IntoIterator<Item = Track>) -> Vec<Track> {

@@ -118,7 +118,9 @@ const CHECKS = {
     await playing('Город за окном');
     await run(`P.toggle(), P.seek(5000)`);
     await open();
-    check('the next start remembers the track and its place', await run(`P.player.track?.title === 'Город за окном' && P.player.position === 5000 && !P.player.playing`), await run(`P.player.position`));
+    // A start that plays nothing leaves the track for the one after it.
+    await open();
+    check('the next starts remember the track and its place', await run(`P.player.track?.title === 'Город за окном' && P.player.position === 5000 && !P.player.playing`), await run(`P.player.position`));
     await click('#bar .round');
     await until(`P.player.playing && P.player.position >= 5000`);
   },
@@ -180,6 +182,195 @@ const CHECKS = {
     check('and out of it', await look('В плейлисте пока пусто'));
   },
 
+  /** From a search to an artist and an album and back, and the other ways to an artist. */
+  async artists() {
+    const names = () => run(`[...document.querySelectorAll('.menu button')].map((node) => node.innerText.trim()).join()`);
+    const title = (text) => until(`document.querySelector('.album h1')?.innerText === ${JSON.stringify(text)}`);
+    const asked = (source) => run(`JSON.stringify(calls.filter(([name, args]) => name === 'list' && args.source === '${source}').map(([, { service, query, cursor }]) => [service, query, cursor]))`);
+    const top = () => run(`document.querySelector('#page').scrollTop`);
+    await click('#query');
+    await type('снег');
+    await until(`document.querySelectorAll('.group .row').length === 9`);
+    check('a search shows artists over the tracks of each service that has them', await run(`[...document.querySelectorAll('.group')].map((group) => group.querySelectorAll('.tile.face').length).join() === '2,2,0' && [...document.querySelectorAll('.group')].every((group) => !group.querySelector('.tile') || group.querySelector('.tile').getBoundingClientRect().bottom <= group.querySelector('.row').getBoundingClientRect().top)`));
+    check('a removed track cannot be liked', await run(`[...document.querySelectorAll('.group')[1].querySelectorAll('.row')].map((row) => !!row.querySelector('.add')).join() === 'false,true,true'`));
+    await click('.tabs button', 'Яндекс');
+    await until(`document.querySelectorAll('.row').length === 21`);
+    check('the tab of a service shows its artists too', await run(`document.querySelectorAll('.tile.face').length === 2`));
+    await click('.row:nth-child(2)', '', 'right');
+    check('the menu of a track leads to its artist', (await names()).includes('Мне нравится,К исполнителю Снегири,Скачать'), await names());
+    await key('Escape', 27);
+    await click('.row', 'Снегопад', 'right');
+    check('and to each of several, without a like for a removed track', (await names()).includes('плейлист…,К исполнителю Снегири,К исполнителю Мороз, Воевода,Скачать'), await names());
+    await key('Escape', 27);
+    await run(`document.querySelector('#page').scrollTop = 300`);
+    const search = await top();
+    // The mouse of these checks would scroll to what it clicks.
+    await run(`document.querySelector('.tile.face').click()`);
+    await title('Снегири');
+    await until(`document.querySelectorAll('.row').length === 100`);
+    check('an artist has a round picture, albums and tracks, the removed ones first', await run(`getComputedStyle(document.querySelector('.album .cover')).borderRadius === '50%' && document.querySelectorAll('.shelf .tile').length === 10 && document.querySelector('.album .about').innerText === 'Яндекс Музыка · 182 трека' && document.querySelector('.row').innerText.includes('Снегопад') && document.querySelector('.tile .count').innerText === '2024'`), await run(`document.querySelector('.album').innerText`));
+    check('each artist of a row leads to a page of its own', await run(`[...document.querySelector('.row .dimmer').childNodes].map((node) => (node.nodeName === 'A' ? '[' + node.textContent + ']' : node.textContent)).join('') === '[Снегири] feat. [Мороз, Воевода]'`), await run(`document.querySelector('.row .dimmer').innerHTML`));
+    await run(`document.querySelector('.shelf .line').scrollLeft = 400`);
+    for (let turn = 0; turn < 40 && (await rows()) < 182; turn++) {
+      await run(`document.querySelector('#page').scrollTop = 1e6`);
+      await wait(60);
+    }
+    check('the next page keeps the albums where they were', (await rows()) === 182 && await run(`document.querySelector('.shelf .line').scrollLeft > 200`), await rows());
+    await run(`document.querySelector('#page').scrollTop = 8000`);
+    await run(`document.querySelector('.row:nth-child(150) .dimmer .artist').click()`);
+    check('its own name leads nowhere from there', (await top()) === 8000);
+    await run(`document.querySelector('.shelf .tile:nth-child(3)').click()`);
+    await title('Первый снег');
+    await until(`document.querySelectorAll('.row').length === 12`);
+    check('an album has its year and tracks', await run(`document.querySelector('.album .about').innerText === 'Яндекс Музыка · 2019 · 12 треков'`), await run(`document.querySelector('.album .about').innerText`));
+    await click('.row', 'Метель');
+    await playing('Метель');
+    await click('#bar .now');
+    check('a removed track plays, and the player names the album', await run(`document.querySelector('#full .from').innerText.trim() === 'Альбом «Первый снег»' && document.querySelector('#full .heart').hidden && document.querySelector('#bar .heart').hidden`), await run(`document.querySelector('#full .from').innerText`));
+    await click('#full .info .artist');
+    await until(`document.querySelector('#full').hidden`);
+    await title('Снегири');
+    check('the name in the big player opens the artist and closes the player', true);
+    await click('[aria-label="Назад"]');
+    await title('Первый снег');
+    // More than a minute later.
+    await run(`S.list('yandex', 'artist', '11').at = 0`);
+    await click('[aria-label="Назад"]');
+    await until(`document.querySelector('#page').scrollTop === 8000`).then(() => check('back is at the same place of a long list', true), async () => check('back is at the same place of a long list', false, await top()));
+    check('and the list is not asked for again', (await asked('artist')) === '[["yandex","11",null],["yandex","11","100"]]', await asked('artist'));
+    await run(`document.querySelector('[aria-label="Назад"]').click()`);
+    await until(`document.querySelectorAll('.tabs').length === 1 && document.querySelectorAll('.row').length === 21`);
+    check('and then in the search, with its words in the field', (await top()) === search && await run(`document.querySelector('#query').value === 'снег'`), `${await top()} ${await run(`document.querySelector('#query').value`)}`);
+
+    await click('#bar [aria-label="Маленький плеер поверх окон"]');
+    check('the small player has no links', await run(`!document.querySelector('#full .info .artist') && document.querySelector('#full .info .by').innerText === 'Снегири'`));
+    await click('[aria-label="Вернуть большое окно"]');
+
+    await click('.tabs button', 'VK');
+    await until(`document.querySelectorAll('.row').length === 20`);
+    await click('.tile.face', 'Снегири');
+    await until(`document.querySelectorAll('.row').length === 100`);
+    await run(`window.silent = 'list'`);
+    await run(`document.querySelector('#page').scrollTop = 1e6`);
+    await until(`document.querySelector('.table .note')?.innerText.includes('Нет связи')`);
+    check('a failure of the next page leaves the tracks', (await rows()) === 100 && await run(`!document.querySelector('.album .main').disabled`));
+    await run(`window.silent = null`);
+    await run(`document.querySelector('.table .note button').click()`);
+    await until(`document.querySelectorAll('.row').length === 180`).then(() => check('and can be asked for again', true), async () => check('and can be asked for again', false, await rows()));
+    await run(`document.querySelector('#page').scrollTop = 0`);
+    await click('.album .main', 'Слушать');
+    await run(`P.jump(99)`);
+    await until(`P.player.playing`);
+    await run(`P.next(true)`);
+    await until(`P.player.at === 100 && P.player.playing`);
+    check('the queue of an artist goes over the border of a page', await run(`P.player.queue.length === 180 && P.player.from.title === 'Исполнитель «Снегири»'`), await run(`P.player.queue.length + ' ' + P.player.from.title`));
+
+    await library();
+    await click('#query');
+    await type('вечное');
+    await until(`document.querySelectorAll('.row').length === 1`);
+    await click('.row', 'Вечное лето', 'right');
+    check('without a page of the artist the menu searches', (await names()).includes('Найти «Неизвестный исполнитель»') && !(await names()).includes('К исполнителю'), await names());
+    await click('.menu button', 'Найти');
+    await until(`document.querySelector('.tabs .on')?.innerText === 'VK' && document.querySelector('#query').value === 'Неизвестный исполнитель'`).then(() => check('in the service of the track', true), () => check('in the service of the track', false));
+    await click('#clear');
+    await until(`document.querySelector('#query').value === 'вечное' && document.querySelectorAll('.row').length === 1`).then(() => check('and back it filters my music as before', true), () => check('and back it filters my music as before', false));
+
+    await menu('Главная');
+    await click('#more button', 'Настройки');
+    await click('#query');
+    await type('снегопад');
+    await key('Enter', 13);
+    await click('.tabs button', 'Яндекс');
+    await until(`document.querySelectorAll('.row').length === 21`);
+    await click('[aria-label="Без цензуры"]');
+    await until(`document.querySelectorAll('.row').length === 20 && !document.querySelector('.row').innerText.includes('Снегопад')`).then(() => check('without «Без цензуры» the removed tracks are gone', true), async () => check('without «Без цензуры» the removed tracks are gone', false, await rows()));
+    await click('.tile.face', 'Снегири');
+    await until(`document.querySelectorAll('.row').length === 100 && document.querySelectorAll('.shelf .tile').length === 9`).then(() => check('and so are the albums', true), () => check('and so are the albums', false));
+    await click('[aria-label="Без цензуры"]');
+    await until(`document.querySelector('.row')?.innerText.includes('Снегопад') && document.querySelectorAll('.shelf .tile').length === 10`).then(() => check('they come back with the switch', true), () => check('they come back with the switch', false));
+    await click('.shelf .tile', 'Первый снег');
+    await until(`document.querySelectorAll('.row').length === 12`);
+    await click('[aria-label="Без цензуры"]');
+    await until(`document.querySelector('.empty')?.innerText.includes('Треков здесь нет')`).then(() => check('nothing of a removed album stays without the switch', true), () => check('nothing of a removed album stays without the switch', false));
+    await click('[aria-label="Без цензуры"]');
+    await until(`document.querySelectorAll('.row').length === 12`);
+    await click('[aria-label="Назад"]');
+    await click('[aria-label="Офлайн-режим"]');
+    await until(`document.querySelectorAll('.row.away').length === 100`);
+    // Beside the settings the page is narrow, and the artists stand under the title.
+    await click('.row .by .artist', 'Мороз, Воевода');
+    await until(`document.querySelector('.empty')?.innerText.includes('Включён офлайн-режим')`).then(() => check('offline an artist can only explain itself', true), () => check('offline an artist can only explain itself', false));
+    check('under its name', await run(`document.querySelector('.album h1').innerText === 'Мороз, Воевода'`));
+  },
+
+  async people() {
+    const tiles = () => run(`[...document.querySelectorAll('.tile.face')].map((tile) => tile.innerText.replace(/\\n+/g, ': ') + (tile.disabled ? '!' : '')).join()`);
+    const asked = (command) => run(`calls.filter(([name]) => name === '${command}').length`);
+    await library();
+    check('friends stand right after the likes', await run(`document.querySelector('.shelf .tile:nth-child(2)').innerText.trim().startsWith('Друзья')`));
+    await click('.tile', 'Друзья');
+    await until(`document.querySelectorAll('.tile.face').length === 5`);
+    check('those with closed music are the last and cannot be opened', (await tiles()) === 'Анна Примерова,Борис Пустой,Вера Неизвестная,Анна Закрытая: Музыка закрыта!,Глеб Удалённый: Музыка закрыта!', await tiles());
+    check('the field asks for a name or a link', await run(`document.querySelector('#query').placeholder === 'Имя или ссылка на страницу' && document.querySelector('#query').ariaLabel === 'Имя или ссылка на страницу' && document.querySelector('#pages .on').innerText.trim() === 'Моя музыка'`));
+    await click('#query');
+    await type('анна');
+    await until(`document.querySelectorAll('.tile.face').length === 2`);
+    check('and filters the friends while it is typed', (await asked('people')) === 0 && await look('Искать «анна» среди всех'));
+    await key('a', 65, 2);
+    await type('Анна');
+    await key('Enter', 13);
+    await until(`document.querySelector('#page h1').innerText === 'Люди VK' && document.querySelectorAll('.tile.face').length === 2`);
+    check('Enter looks among all people', (await tiles()) === 'Анна Посторонняя,Анна Тайная: Музыка закрыта!', await tiles());
+    await click('.tile.face', 'Анна Посторонняя');
+    await until(`document.querySelector('.album h1')?.innerText === 'Анна Посторонняя' && document.querySelectorAll('.row').length === 30`);
+    check('a person has playlists and tracks', await look('Для пробежки') && await run(`document.querySelector('.album .about').innerText === 'VK Музыка · 30 треков'`));
+    await click('.row', 'Любимая 3');
+    await playing('Любимая 3');
+    await click('#bar .now');
+    check('the player says whose music it is', await run(`document.querySelector('#full .from').innerText.trim() === 'Музыка: Анна Посторонняя'`), await run(`document.querySelector('#full .from').innerText`));
+    await click('[aria-label="Свернуть плеер"]');
+    await click('[aria-label="Назад"]');
+    await until(`document.querySelector('#page h1').innerText === 'Люди VK' && document.querySelectorAll('.tile.face').length === 2`);
+    check('back returns to the people found', (await run(`document.querySelector('#query').value`)) === 'Анна' && (await asked('people')) === 1);
+    await click('#query');
+    await key('a', 65, 2);
+    await type('vk.com/primer');
+    await until(`document.querySelector('.note')?.innerText.includes('Среди друзей никого не нашли')`);
+    await click('.tools button', 'Искать «vk.com/primer» среди всех');
+    await until(`document.querySelector('.tile.face')?.innerText.includes('Полина Поссылке')`).then(() => check('a link leads to its person', true), () => check('a link leads to its person', false));
+    await click('#query');
+    await key('a', 65, 2);
+    await type('никто');
+    await key('Enter', 13);
+    await until(`document.querySelector('.empty')?.innerText.includes('Никого не нашли')`);
+    await click('#clear');
+    await until(`document.querySelectorAll('.tile.face').length === 5`);
+    check('without words there are the friends again, asked for once', (await asked('friends')) === 1, await asked('friends'));
+    await click('.tile.face', 'Вера Неизвестная');
+    await until(`document.querySelector('.empty')?.innerText.includes('Музыка закрыта')`);
+    check('music that turns out to be closed says so, without a button', await run(`!document.querySelector('.empty button') && !document.querySelector('.empty').innerText.includes('не отвечает')`), await run(`document.querySelector('.empty').innerText`));
+    await click('[aria-label="Назад"]');
+    await click('.tile.face', 'Борис Пустой');
+    await until(`document.querySelector('.empty')?.innerText.includes('Треков здесь нет')`);
+    await open();
+    await run(`window.silent = 'friends'`);
+    await library();
+    await click('.tile', 'Друзья');
+    await until(`document.querySelector('.empty')?.innerText.includes('VK не ответил')`);
+    await run(`window.silent = null`);
+    await click('.empty button', 'Повторить');
+    await until(`document.querySelectorAll('.tile.face').length === 5`).then(() => check('a failure of VK can be asked over', true), () => check('a failure of VK can be asked over', false));
+    await click('#more button', 'Настройки');
+    await click('[aria-label="Офлайн-режим"]');
+    await click('.tile.face', 'Анна Примерова');
+    await until(`document.querySelector('.empty')?.innerText.includes('Включён офлайн-режим')`).then(() => check('offline people say so', true), () => check('offline people say so', false));
+    await open('?guest');
+    await menu('Моя музыка');
+    await until(`document.querySelector('#page').innerText.includes('Войдите в VK')`);
+    check('a guest has no friends', !(await look('Друзья')));
+  },
+
   async settings() {
     await click('#more button', 'Настройки');
     const before = await run(`calls.length`);
@@ -227,11 +418,32 @@ const CHECKS = {
     await until(`!P.player.playing`);
     await until(`calls.findLast(([name]) => name === 'report')[1].playing === false`).then(() => check('and pauses it', true), () => check('and pauses it', false));
     await click('#bar [aria-label="Маленький плеер поверх окон"]');
-    for (const [width, height] of [[360, 156], [440, 156], [700, 300]]) {
+    for (const [width, height] of [[360, 156], [440, 156], [440, 300], [700, 300]]) {
       await size(width, height);
-      const cut = await run(`[...document.querySelectorAll('#full button, #full h1, #full .by, .big .cover, .big .seek, .grip')].filter((node) => node.getClientRects().length).filter((node) => { const box = node.getBoundingClientRect(); return box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight; }).map((node) => node.className || node.tagName).join()`);
+      const cut = await run(`[...document.querySelectorAll('#full button, #full .volume input, #full h1, #full .by, .big .cover, .big .seek, .grip')].filter((node) => node.getClientRects().length).filter((node) => { const box = node.getBoundingClientRect(); return box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight; }).map((node) => node.className || node.tagName).join()`);
       check(`the small player fits into ${width}×${height}`, !cut, cut);
+      const row = await run(`[...document.querySelectorAll('#full .keys :is(button, input)')].filter((node) => node.getClientRects().length).map((node) => node.getBoundingClientRect()).map(({ left, right }) => [left, right])`);
+      check('and its buttons do not lie on each other', row.every(([left], at) => !at || left >= row[at - 1][1]) && row.length === (width < 430 ? 6 : 7), JSON.stringify(row));
     }
+    await size(440, 156);
+    const [speaker, level] = ['button', 'input'].map((part) => `#full .keys .volume ${part}`);
+    /** The volume, whether it is off, and what the sliders of both players and the icon say. */
+    const loud = () => run(`[P.player.volume, P.player.muted, document.querySelector('${level}').value, document.querySelector('#bar .volume input').value, document.querySelector('${speaker}').ariaLabel].join()`);
+    await click(level);
+    check('its slider sets the volume', (await loud()) === '0.5,false,50,50,Выключить звук', await loud());
+    await click(speaker);
+    check('its icon turns the sound off', (await loud()) === '0.5,true,0,0,Включить звук', await loud());
+    await click(speaker);
+    check('and on, as loud as before', (await loud()) === '0.5,false,50,50,Выключить звук', await loud());
+    await run(`P.setVolume(1), document.querySelector('${level}').focus()`);
+    await key('Home', 36);
+    check('a slider at zero is silent too', (await loud()) === '0,false,0,0,Включить звук', await loud());
+    await click(speaker);
+    check('and the icon gives the sound back', (await loud()) === '0.5,false,50,50,Выключить звук', await loud());
+    await size(360, 156);
+    const { x, y } = await run(`(({ x, y }) => ({ x: x + 9, y: y + 9 }))(document.querySelector('${speaker}').getBoundingClientRect())`);
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 120 });
+    await until(`P.player.volume === 0.45`).then(() => check('in the narrowest window the wheel over the icon does it', true), async () => check('in the narrowest window the wheel over the icon does it', false, await loud()));
     await size(1200, 740);
     await click('[aria-label="Вернуть большое окно"]');
     await click('#bar [aria-label="Маленький плеер поверх окон"]');
@@ -346,10 +558,37 @@ async function pictures() {
     await until(`document.querySelectorAll('.group .row').length === 6`);
     await wait(200);
     await shot('search');
+    for (const [width, height, small] of [[1200, 740, ''], [820, 560, '-small']]) {
+      await size(width, height);
+      await open();
+      await click('#query');
+      await type('снег');
+      await until(`document.querySelectorAll('.group .row').length === 9`);
+      await wait(200);
+      await shot(`artists${small}`);
+      await run(`document.querySelector('.tile.face').click()`);
+      await until(`document.querySelectorAll('.row').length === 100`);
+      await wait(200);
+      await shot(`artist${small}`);
+      await run(`document.querySelector('.shelf .tile:nth-child(3)').click()`);
+      await until(`document.querySelectorAll('.row').length === 10`);
+      await wait(200);
+      await shot(`album${small}`);
+      await library();
+      await click('.tile', 'Друзья');
+      await until(`document.querySelectorAll('.tile.face').length === 5`);
+      await wait(200);
+      await shot(`friends${small}`);
+      await run(`document.querySelector('.tile.face').click()`);
+      await until(`document.querySelectorAll('.row').length === 30`);
+      await wait(200);
+      await shot(`person${small}`);
+    }
+    await size(1200, 740);
   }
 }
 
-const limit = setTimeout(() => { console.log('too long'); process.exit(1); }, 100_000);
+const limit = setTimeout(() => { console.log('too long'); process.exit(1); }, 200_000);
 for (const [name, checks] of Object.entries(process.argv.includes('pictures') ? { pictures } : CHECKS)) {
   console.log(name);
   await open();

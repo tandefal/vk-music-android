@@ -349,6 +349,8 @@ internal fun FullPlayer(
     pulse: () -> Float,
     service: MusicService? = null,
     from: String? = null,
+    onArtist: (() -> Unit)? = null,
+    artistMenu: (@Composable (close: () -> Unit) -> Unit)? = null,
     lyrics: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -424,9 +426,19 @@ internal fun FullPlayer(
             ) { (title, artist) ->
                 Column(Modifier.fillMaxWidth()) {
                     TrackTitle(title, player.original, style = MaterialTheme.typography.headlineSmall, weight = FontWeight.Bold, maxLines = 2)
-                    if (artist.isNotBlank()) {
-                        Text(artist, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Normal, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // The one artist of the track opens at once, of several the menu asks which.
+                    if (artist.isNotBlank()) Box {
+                        var menuOpen by remember { mutableStateOf(false) }
+                        Row(
+                            if (artistMenu == null) Modifier else Modifier.clip(MaterialTheme.shapes.small)
+                                .clickable(onClickLabel = "Открыть исполнителя", role = Role.Button) { if (onArtist != null) onArtist() else menuOpen = true },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(artist, Modifier.weight(1f, fill = false).padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Normal, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (artistMenu != null) Icon(AppIcons.ChevronRight, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                        }
+                        DropdownMenu(menuOpen, { menuOpen = false }) { artistMenu?.invoke { menuOpen = false } }
                     }
                 }
             }

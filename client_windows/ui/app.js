@@ -15,37 +15,66 @@ const [page, query, settings, full] = ['page', 'query', 'settings', 'full'].map(
 /* Pages */
 const MENU = { home: ['Главная', 'house'], library: ['Моя музыка', 'music-2'], playlists: ['Плейлисты', 'list-music'], charts: ['Чарты', 'chart-column'], downloads: ['Загрузки', 'download'] };
 /** The pages inside of a section keep it marked in the menu. */
-const SECTION = { recommended: 'home', recent: 'home', playlist: 'playlists' };
+const SECTION = { recommended: 'home', recent: 'home', playlist: 'playlists', friends: 'library', person: 'library' };
+/** What the field at the top does on the pages it filters; elsewhere it searches for music. */
+const FILTERED = { library: 'Поиск в моей музыке...', friends: 'Имя или ссылка на страницу' };
 let current = {};
 let leave = [];
 const visited = [];
 
-function go(name, params = {}, back = false) {
-  if (!back && current.name && !(current.name === 'search' && name === 'search')) visited.push(current);
+function go(name, params = {}) {
+  if (current.name && !(current.name === 'search' && name === 'search')) visited.push({ ...current, typed: query.value, top: page.scrollTop });
+  if (FILTERED[name]) query.value = '';
   current = { name, params };
   show();
 }
 
+/** To the page before, as it was left: with the words in the field and at the same place. */
 function goBack() {
   const last = visited.pop();
-  if (last) go(last.name, last.params, true);
+  if (!last) return;
+  query.value = last.typed;
+  current = last;
+  show(last.top, true);
 }
 
-function show() {
+function show(top = 0, back = false) {
   leave.forEach((stop) => stop());
   leave = [];
   forgetRows();
   page.replaceChildren();
-  page.scrollTop = 0;
   const { name, params } = current;
   const mine = current;
-  if (name !== 'search' && name !== 'library') query.value = '';
-  query.placeholder = name === 'library' ? 'Поиск в моей музыке...' : 'Поиск музыки...';
+  if (name !== 'search' && !FILTERED[name]) query.value = '';
+  query.placeholder = query.ariaLabel = FILTERED[name] ?? 'Поиск музыки...';
   $('clear').hidden = !query.value;
-  if (['playlist', 'recent', 'recommended'].includes(name)) page.append(h('div.head', { style: 'margin:0 0 6px -8px' }, tool('chevron-left', 'Назад', goBack)));
-  pages[name]({ page, params, go, search: () => query.value, alive: () => current === mine, listen: (names, run) => leave.push(on(names, run)) });
+  if (name !== 'search' && !MENU[name]) page.append(h('div.head', { style: 'margin:0 0 6px -8px' }, tool('chevron-left', 'Назад', goBack)));
+  pages[name]({ page, params, back, go, search: () => query.value, alive: () => current === mine, listen: (names, run) => leave.push(on(names, run)) });
   drawSide();
+  // A long table draws its rows in steps, so the place may come into being only some frames later.
+  let [tall, still] = [0, 0];
+  const reach = () => {
+    if (current !== mine) return;
+    page.scrollTop = top;
+    still = page.scrollHeight > tall ? 0 : still + 1;
+    tall = page.scrollHeight;
+    if (still < 10 && page.scrollTop < top - 1) requestAnimationFrame(reach);
+  };
+  reach();
 }
+
+on('open', ({ detail: [name, params] }) => {
+  openFull(false);
+  // The rows of an artist lead to the page they stand on.
+  if (name === 'artist' && current.name === name && current.params.id === params.id) return;
+  go(name, params);
+  if (name === 'search') {
+    query.value = params.query;
+    $('clear').hidden = false;
+  }
+});
+// The base of originals has come or was switched off, and these pages have what Yandex has removed.
+on('marks', () => ['search', 'artist', 'album'].includes(current.name) && show(page.scrollTop));
 
 /** The button beside «О приложении» shows the scheme it turns on. */
 const scheme = tool('sun', '', () => setLook({ theme: state.look.theme === 'dark' ? 'light' : 'dark' }), 'button.scheme');
@@ -90,22 +119,22 @@ on('settings', () => {
   offline = state.settings.offline;
 });
 
-/* Search: on «Моя музыка» it filters the list, elsewhere it asks the services once the typing stops. */
+/* Search: some pages are filtered while the user types, elsewhere the services are asked once the typing stops. */
 let typing;
-function find() {
+function find(entered) {
   clearTimeout(typing);
   const text = query.value.trim();
-  if (current.name === 'library') emit('query');
+  if (FILTERED[current.name]) emit('query', entered);
   else if (text.length > 1 && (current.name !== 'search' || current.params.query !== text)) go('search', { query: text, tab: current.params.tab });
 }
 query.addEventListener('input', () => {
   $('clear').hidden = !query.value;
   clearTimeout(typing);
   if (!query.value && current.name === 'search') goBack();
-  else typing = setTimeout(find, current.name === 'library' ? 120 : 700);
+  else typing = setTimeout(find, FILTERED[current.name] ? 120 : 700);
 });
 query.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') find();
+  if (event.key === 'Enter') find(true);
   if (event.key === 'Escape') $('clear').click();
 });
 $('clear').onclick = () => {
@@ -150,6 +179,7 @@ async function setMini(on) {
   if (on) overPages = full.hidden;
   if (on && overPages) await openFull(true);
   document.body.classList.toggle('mini', on);
+  emit('mini');
   await invoke('set_mini', { on }).catch(complain);
   if (!on && overPages) openFull(false);
 }

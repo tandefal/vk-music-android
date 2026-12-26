@@ -30,6 +30,8 @@ const MIX_BATCH: usize = 20;
 /// The first page comes fast, the ones after it are long: a big collection takes fewer requests.
 const FIRST_PAGE: usize = 200;
 const PAGE: usize = 1000;
+/// What a tile shows of a person.
+const PERSON: &str = "photo_200,photo_100,can_see_audio";
 
 struct User {
     id: i64,
@@ -95,18 +97,42 @@ impl Vk {
                 let params = vec![("mix_id", "common".into()), ("count", MIX_BATCH.to_string()), ("append", append.into())];
                 let tracks = tracks(&self.call(app, "audio.getStreamMixAudios", params).await?);
                 let next = (!tracks.is_empty()).then(|| (offset + tracks.len()).to_string());
-                Ok(Page { tracks, next, total: None })
+                Ok(Page { tracks, next, ..Page::default() })
             }
             Source::Collection => self.audios(app, vec![], offset).await,
             Source::Chart => {
                 let page = self.audios(app, playlist_params(CHART)?, offset).await?;
                 Ok(Page { next: None, ..page })
             }
-            Source::Playlist => self.audios(app, playlist_params(query)?, offset).await,
+            Source::Playlist | Source::Album => self.audios(app, playlist_params(query)?, offset).await,
             Source::Search => {
                 let params = vec![("query", query.into()), ("need_blocks", "1".into()), ("screen_ref", "search_music_service".into())];
-                let tracks = found(&self.call(app, "catalog.getAudioSearch", params).await?);
-                Ok(Page { tracks, ..Page::default() })
+                let answer = self.call(app, "catalog.getAudioSearch", params).await?;
+                Ok(Page { tracks: found(&answer), cards: found_artists(&answer), ..Page::default() })
+            }
+            Source::Artist => match cursor {
+                None => {
+                    let id = Some(query).filter(|id| re!("^[A-Za-z0-9_.-]{1,64}$").is_match(id)).ok_or_else(|| Error::fault("Неверный исполнитель VK"))?;
+                    let params = vec![("artist_id", id.into()), ("need_blocks", "1".into())];
+                    Ok(artist_page(&self.call(app, "catalog.getAudioArtist", params).await?))
+                }
+                Some(cursor) => {
+                    let place = re!("^([!-~]{1,1000}) ([!-~]{1,1000})$").captures(cursor).ok_or_else(|| Error::fault("Неверная страница VK"))?;
+                    let params = vec![("block_id", place[1].to_owned()), ("start_from", place[2].to_owned())];
+                    let answer = self.call(app, "catalog.getBlockItems", params).await?;
+                    let (tracks, next) = block_page(&answer, &answer["block"], &place[1], &place[2]);
+                    Ok(Page { tracks, next, ..Page::default() })
+                }
+            },
+            Source::Person => {
+                let owner = query.parse().ok().filter(|id: &i64| *id > 0).ok_or_else(|| Error::fault("Неверный номер страницы VK"))?;
+                let tracks = self.audios(app, vec![("owner_id", owner.to_string())], offset);
+                if offset > 0 {
+                    return tracks.await;
+                }
+                let (page, playlists) = tokio::join!(tracks, self.playlists_of(app, owner));
+                // The tracks are worth showing without the playlists too.
+                Ok(Page { cards: playlists.unwrap_or_default(), ..page? })
             }
         }
     }
@@ -114,18 +140,50 @@ impl Vk {
     async fn audios(&self, app: &AppHandle, mut params: Params<'_>, offset: usize) -> Result<Page> {
         let size = if offset == 0 { FIRST_PAGE } else { PAGE };
         params.extend([("count", size.to_string()), ("offset", offset.to_string())]);
-        let answer = self.call(app, "audio.get", params).await?;
+        let answer = self.request(app, "audio.get", params).await?.map_err(|code| match code {
+            // Closed for this account, together with the page or on it alone, or the page is deleted.
+            15 | 18 | 30 | 201 => Error { kind: Kind::Closed, message: "Музыка закрыта".into() },
+            _ => refused(code),
+        })?;
         // The next page starts after every track VK counted, also those left out here.
         let (count, end) = (answer["count"].as_u64().unwrap_or(0), offset + items(&answer["items"]).len());
         let next = (end > offset && (end as u64) < count).then(|| end.to_string());
-        Ok(Page { tracks: tracks(&answer["items"]), next, total: Some(count) })
+        Ok(Page { tracks: tracks(&answer["items"]), next, total: Some(count), ..Page::default() })
     }
 
     /// The playlists and albums of the account, its own and the ones it added.
-    pub async fn playlists(&self, app: &AppHandle) -> Result<Vec<Playlist>> {
-        let owner = self.me(app).await?;
+    pub async fn playlists(&self, app: &AppHandle) -> Result<Vec<Card>> {
+        self.playlists_of(app, self.me(app).await?).await
+    }
+
+    async fn playlists_of(&self, app: &AppHandle, owner: i64) -> Result<Vec<Card>> {
         let answer = self.call(app, "audio.getPlaylists", vec![("owner_id", owner.to_string()), ("count", "100".into())]).await?;
         Ok(items(&answer["items"]).iter().filter_map(playlist).collect())
+    }
+
+    /// All friends, the closest ones first.
+    pub async fn friends(&self, app: &AppHandle) -> Result<Vec<Card>> {
+        let mut found: Vec<Value> = Vec::new();
+        loop {
+            let params = vec![("order", "hints".into()), ("fields", PERSON.into()), ("count", "1000".into()), ("offset", found.len().to_string())];
+            let answer = self.call(app, "friends.get", params).await?;
+            let page = items(&answer["items"]);
+            found.extend_from_slice(page);
+            if page.is_empty() || found.len() as u64 >= answer["count"].as_u64().unwrap_or(0) {
+                return Ok(people(&found));
+            }
+        }
+    }
+
+    /// People by a name, or the one whose link, screen name or id the text is.
+    pub async fn people(&self, app: &AppHandle, text: &str) -> Result<Vec<Card>> {
+        let fields = ("fields", PERSON.to_owned());
+        if let Some(person) = person_id(text) {
+            return Ok(people(items(&self.call(app, "users.get", vec![("user_ids", person), fields]).await?)));
+        }
+        let name = text.chars().take(100).collect();
+        let answer = self.call(app, "users.search", vec![("q", name), ("count", "100".into()), fields]).await?;
+        Ok(people(items(&answer["items"])))
     }
 
     /// `copy` is the track as the loaded part of My Music has it.
@@ -319,6 +377,7 @@ fn refused(code: i64) -> Error {
     Error::refusal(match code {
         6 | 9 | 29 => "VK ограничил число запросов. Подождите минуту и повторите".into(),
         14 => "VK просит пройти проверку. Подождите несколько минут и повторите".into(),
+        104 => "В VK этого больше нет".into(),
         _ => format!("VK отклонил запрос (код {code})"),
     })
 }
@@ -354,16 +413,15 @@ fn tracks(list: &Value) -> Vec<Track> {
 
 fn track(audio: &Value) -> Option<Track> {
     let (owner, id) = (audio["owner_id"].as_i64()?, audio["id"].as_i64()?);
-    let title = text(&audio["title"])?;
     if owner == 0 || id <= 0 {
         return None;
     }
     let thumb = if audio["thumb"].is_object() { &audio["thumb"] } else { &audio["album"]["thumb"] };
     Some(Track {
         key: format!("{owner}_{id}"),
-        // VK keeps «Remix» or «Remastered 2014» apart from the name.
-        title: text(&audio["subtitle"]).map_or(title.clone(), |version| format!("{title} ({version})")),
+        title: titled(text(&audio["title"])?, &audio["subtitle"]),
         artist: text(&audio["artist"]).unwrap_or_default(),
+        artists: ["main_artists", "featured_artists"].into_iter().flat_map(|part| artists(&audio[part])).collect(),
         album: text(&audio["album"]["title"]),
         cover: picture(&thumb["photo_300"]),
         cover_large: picture(&thumb["photo_600"]).or_else(|| picture(&thumb["photo_1200"])),
@@ -379,19 +437,87 @@ fn picture(link: &Value) -> Option<String> {
     link.as_str().filter(|link| link.starts_with("https://") && link.len() <= 2048).map(str::to_owned)
 }
 
+/// The size of `sizes` that is enough for a page, or the largest one.
+fn sized(sizes: &Value) -> Option<String> {
+    let width = |size: &&Value| size["width"].as_u64().unwrap_or(0);
+    let enough = items(sizes).iter().filter(|size| width(size) >= 300).min_by_key(width);
+    picture(&enough.or_else(|| items(sizes).iter().max_by_key(width))?["url"])
+}
+
+/// The blocks of the page VK shows first.
+fn blocks(answer: &Value) -> &[Value] {
+    let catalog = &answer["catalog"];
+    let section = items(&catalog["sections"]).iter().find(|section| section["id"] == catalog["default_section"]);
+    section.map_or(&[][..], |section| items(&section["blocks"]))
+}
+
+/// The tracks of an answer in the order of `ids`.
+fn ordered<'a>(answer: &Value, ids: impl Iterator<Item = &'a Value>) -> Vec<Track> {
+    let all: HashMap<_, _> = tracks(&answer["audios"]).into_iter().map(|track| (track.key.clone(), track)).collect();
+    // An id may end with an access key.
+    unique(ids.filter_map(Value::as_str).filter_map(|id| all.get(&id.splitn(3, '_').take(2).collect::<Vec<_>>().join("_")).cloned()))
+}
+
 /// The tracks of a search in the order of its blocks.
 fn found(answer: &Value) -> Vec<Track> {
-    let catalog = &answer["catalog"];
-    let all: HashMap<_, _> = tracks(&answer["audios"]).into_iter().map(|track| (track.key.clone(), track)).collect();
-    let section = items(&catalog["sections"]).iter().find(|section| section["id"] == catalog["default_section"]);
-    let blocks = section.map_or(&[][..], |section| items(&section["blocks"]));
-    let ids = blocks.iter().flat_map(|block| items(&block["audios_ids"])).filter_map(Value::as_str);
-    // An id may end with an access key.
-    unique(ids.filter_map(|id| all.get(&id.splitn(3, '_').take(2).collect::<Vec<_>>().join("_")).cloned()))
+    ordered(answer, blocks(answer).iter().flat_map(|block| items(&block["audios_ids"])))
+}
+
+/// A search names artists only by the links to their pages, which stand between links to curators.
+fn found_artists(answer: &Value) -> Vec<Card> {
+    let links = items(&answer["links"]).iter().filter(|link| link["meta"]["content_type"] == "artist");
+    links
+        .filter_map(|link| {
+            let id = re!("/artist/([A-Za-z0-9_.-]{1,64})$").captures(link["url"].as_str()?)?[1].to_owned();
+            Some(Card { source: Source::Artist, id, title: text(&link["title"])?, cover: sized(&link["image"]), ..Card::default() })
+        })
+        .collect()
+}
+
+/// The first tracks of an artist, the albums, the name and the photo.
+fn artist_page(answer: &Value) -> Page {
+    let artist = &answer["artists"][0];
+    // VK also names the albums of others the artist appears on.
+    let own = items(&answer["playlists"]).iter().filter(|item| items(&item["main_artists"]).iter().any(|known| known["id"] == artist["id"]));
+    let cards = own.filter_map(|item| Some(Card { source: Source::Album, year: item["year"].as_u64(), ..playlist(item)? })).collect();
+    let block = blocks(answer).iter().find(|block| !items(&block["audios_ids"]).is_empty());
+    let (tracks, next) = block.map_or((vec![], None), |block| block_page(answer, block, block["id"].as_str().unwrap_or(""), ""));
+    Page { tracks, next, title: text(&artist["name"]), cover: sized(&artist["photo"]), cards, ..Page::default() }
+}
+
+/// The tracks of a block and what asks for its next ones: the id of the block and where it goes on after `from`.
+fn block_page(answer: &Value, block: &Value, id: &str, from: &str) -> (Vec<Track>, Option<String>) {
+    let ids = items(&block["audios_ids"]);
+    let next = block["next_from"].as_str().filter(|next| !next.is_empty() && *next != from && !ids.is_empty());
+    (ordered(answer, ids.iter()), next.map(|next| format!("{id} {next}")))
+}
+
+/// Those with closed music go last. VK tells it of all friends but not of every stranger, whose music then shows itself when opened.
+fn people(list: &[Value]) -> Vec<Card> {
+    let person = |item: &Value| {
+        Some(Card {
+            source: Source::Person,
+            id: item["id"].as_i64().filter(|id| *id > 0)?.to_string(),
+            title: text(&[&item["first_name"], &item["last_name"]].into_iter().filter_map(text).collect::<Vec<_>>().join(" ").into())?,
+            cover: picture(&item["photo_200"]).or_else(|| picture(&item["photo_100"])),
+            closed: item["can_see_audio"].as_i64() == Some(0) || item["deactivated"].is_string(),
+            ..Card::default()
+        })
+    };
+    let mut found: Vec<_> = list.iter().filter_map(person).collect();
+    found.sort_by_key(|card| card.closed);
+    found
+}
+
+/// What names the person in «vk.com/name», «https://m.vk.ru/id1», «@name», «id1» or «1»; None for the name of somebody.
+fn person_id(text: &str) -> Option<String> {
+    let link = re!(r"(?i)^(?:(?:https?://)?(?:www\.|m\.)?vk\.(?:com|ru)/|@)(?:audios([0-9]{1,15})|([a-z0-9_.]{1,64}))/?(?:[?#].*)?$");
+    let found = link.captures(text).or_else(|| re!("(?i)^(?:id)?([0-9]{1,15})$").captures(text))?;
+    found.iter().skip(1).flatten().next().map(|id| id.as_str().to_owned())
 }
 
 /// One the account added from someone else opens through its `original`, which holds the tracks.
-fn playlist(item: &Value) -> Option<Playlist> {
+fn playlist(item: &Value) -> Option<Card> {
     let original = item["original"].is_object().then(|| &item["original"]);
     let source = original.unwrap_or(item);
     let id = original.map_or(&item["id"], |original| &original["playlist_id"]).as_i64()?;
@@ -401,7 +527,8 @@ fn playlist(item: &Value) -> Option<Playlist> {
     }
     playlist_params(&key).ok()?;
     let photo = if item["photo"].is_object() { &item["photo"] } else { &item["thumbs"][0] };
-    Some(Playlist { id: key, title: text(&item["title"])?, count: item["count"].as_u64(), cover: picture(&photo["photo_300"]) })
+    let title = titled(text(&item["title"])?, &item["subtitle"]);
+    Some(Card { id: key, title, count: item["count"].as_u64(), cover: picture(&photo["photo_300"]), ..Card::default() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -516,7 +643,7 @@ mod tests {
         let track = track(&audio).unwrap();
         assert_eq!((track.key.as_str(), track.title.as_str(), track.duration), ("-1_5", "Ночь (Remix)", 61_000));
         assert_eq!((track.album.as_deref(), track.cover_large.as_deref()), (Some("Альбом"), Some("https://a.userapi.com/2")));
-        assert!(track.liked);
+        assert!(track.liked && track.artists.is_empty(), "uploaded by somebody");
         assert!(super::track(&json!({"owner_id": 1, "id": 0, "title": "x"})).is_none());
     }
 
@@ -527,6 +654,81 @@ mod tests {
             {"id": "other", "blocks": [{"audios_ids": ["1_3"]}]},
             {"id": "s", "blocks": [{"audios_ids": ["1_2_abc"]}, {}, {"audios_ids": ["1_1", "1_2"]}]}]}});
         assert_eq!(found(&answer).iter().map(|track| track.key.as_str()).collect::<Vec<_>>(), ["1_2", "1_1"]);
+    }
+
+    #[test]
+    fn reads_an_artist_and_the_rest_of_the_tracks() {
+        let me = "6749485843676900230";
+        let audio = |id: i64, more: Value| {
+            let mut audio = json!({"owner_id": -2001089981, "id": id, "title": "One More Time", "artist": "Daft Punk", "main_artists": [{"name": "Daft Punk", "domain": me, "id": me}]});
+            audio.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            audio
+        };
+        let album = |id: i64, title: &str, artist: Value| json!({"id": id, "owner_id": -2000818990, "type": "album", "title": title, "count": 31, "year": 1997, "access_key": "6e02fd10b8af0ac6a5",
+            "main_artists": [artist], "photo": {"photo_300": "https://sun9-39.vkuserphoto.ru/a.jpg"}});
+        let mut homework = album(14818990, "Homework", json!({"name": "Daft Punk", "domain": me, "id": me}));
+        homework["subtitle"] = "25th Anniversary Edition".into();
+        let answer = json!({"catalog": {"default_section": "s", "sections": [{"id": "s", "blocks": [{"id": "PUlQVA8G", "data_type": "artist", "artists_ids": [me]},
+                {"id": "PUlQVA8GR0R3", "data_type": "music_audios", "audios_ids": ["-2001089981_44014835", "-2001089981_79089981"], "next_from": "PUlYVA8FW1Y7"},
+                {"id": "PUlQVA8GR0R4", "data_type": "music_playlists", "playlists_ids": ["-2000818990_14818990"]}]}]},
+            "artists": [{"name": "Daft Punk", "domain": "daftpunk", "id": me, "photo": [{"url": "https://sun9-50.vkuserphoto.ru/750.jpg", "width": 750}, {"url": "https://sun9-50.vkuserphoto.ru/375.jpg", "width": 375}]}],
+            "audios": [audio(79089981, json!({"title": "End Of Line (feat. TRS-80)", "artist": "Daft Punk feat. TRS-80", "featured_artists": [{"name": "TRS-80", "domain": "2032080518812886728", "id": "2032080518812886728"}]})),
+                audio(44014835, json!({"subtitle": "Radio Edit"}))],
+            "playlists": [homework, album(540339, "Starboy", json!({"name": "The Weeknd", "domain": "1889162497591698155", "id": "1889162497591698155"})), album(24878146, "Techno Trance", json!({"name": "Various Artists"}))]});
+        let page = artist_page(&answer);
+        assert_eq!((page.title.as_deref(), page.cover.as_deref()), (Some("Daft Punk"), Some("https://sun9-50.vkuserphoto.ru/375.jpg")));
+        assert_eq!(page.tracks.iter().map(|track| track.title.as_str()).collect::<Vec<_>>(), ["One More Time (Radio Edit)", "End Of Line (feat. TRS-80)"], "in the order of the block");
+        assert_eq!(page.tracks[1].artists.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>(), ["Daft Punk", "TRS-80"]);
+        assert_eq!(page.cards.len(), 1, "not the albums of others");
+        let card = &page.cards[0];
+        assert_eq!((card.source, card.id.as_str(), card.title.as_str(), card.year), (Source::Album, "-2000818990_14818990_6e02fd10b8af0ac6a5", "Homework (25th Anniversary Edition)", Some(1997)));
+
+        let next = page.next.unwrap();
+        assert_eq!(next, "PUlQVA8GR0R3 PUlYVA8FW1Y7");
+        let (id, from) = next.split_once(' ').unwrap();
+        let rest = |next: Value| json!({"block": {"id": "another", "audios_ids": ["-2001089981_5"], "next_from": next}, "audios": [audio(5, json!({}))]});
+        let answer = rest("PUlYVA8Fa".into());
+        assert_eq!(block_page(&answer, &answer["block"], id, from).1.as_deref(), Some("PUlQVA8GR0R3 PUlYVA8Fa"));
+        for last in [Value::Null, from.into()] {
+            let answer = rest(last);
+            let (tracks, next) = block_page(&answer, &answer["block"], id, from);
+            assert_eq!((tracks.len(), next), (1, None), "the end, also when VK stays at one place");
+        }
+    }
+
+    #[test]
+    fn a_search_names_artists_by_links() {
+        let link = |kind: &str, url: &str, title: &str| json!({"meta": {"content_type": kind}, "url": url, "title": title,
+            "image": [{"url": "https://sun9-61.userapi.com/72.jpg", "width": 72}, {"url": "https://sun9-61.userapi.com/270.jpg", "width": 270}]});
+        let answer = json!({"links": [link("artist", "https://m.vk.ru/artist/bagraiders", "Bag Raiders"), link("curator", "https://m.vk.ru/music/curator/somebody", "Куратор"),
+            link("artist", "https://m.vk.ru/artist/", "Без адреса")]});
+        let found = found_artists(&answer);
+        assert_eq!(found, [Card { source: Source::Artist, id: "bagraiders".into(), title: "Bag Raiders".into(), cover: Some("https://sun9-61.userapi.com/270.jpg".into()), ..Card::default() }]);
+    }
+
+    #[test]
+    fn people_with_closed_music_go_last() {
+        let person = |id: i64, name: &str, more: Value| {
+            let mut person = json!({"id": id, "first_name": name, "last_name": "Примерова", "photo_100": "https://sun9-81.userapi.com/100.jpg", "is_closed": true});
+            person.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            person
+        };
+        let found = people(&[person(1, "Закрытая", json!({"can_see_audio": 0})), person(2, "Удалённая", json!({"deactivated": "deleted"})),
+            person(3, "Открытая", json!({"can_see_audio": 1, "photo_200": "https://sun9-81.userapi.com/200.jpg"})), person(4, "Неизвестная", json!({"last_name": ""})), json!({"id": 0})]);
+        assert_eq!(found.iter().map(|card| (card.id.as_str(), card.closed)).collect::<Vec<_>>(), [("3", false), ("4", false), ("1", true), ("2", true)]);
+        assert_eq!((found[0].title.as_str(), found[0].cover.as_deref()), ("Открытая Примерова", Some("https://sun9-81.userapi.com/200.jpg")));
+        assert_eq!((found[1].title.as_str(), found[1].source), ("Неизвестная", Source::Person));
+    }
+
+    #[test]
+    fn tells_a_link_from_a_name() {
+        for (text, id) in [("vk.com/some.name", "some.name"), ("https://vk.ru/id12?from=search", "id12"), ("https://m.vk.ru/audios12", "12"), ("HTTPS://www.vk.com/Name_1/", "Name_1"),
+            ("@name", "name"), ("id12", "12"), ("12", "12")] {
+            assert_eq!(person_id(text).as_deref(), Some(id), "{text}");
+        }
+        for text in ["Иван Примеров", "name", "vk.com/", "vk.com/a,b", "vk.com.evil.com/name", "https://ok.ru/name", "@Иван", "12 34", ""] {
+            assert_eq!(person_id(text), None, "{text}");
+        }
     }
 
     #[test]

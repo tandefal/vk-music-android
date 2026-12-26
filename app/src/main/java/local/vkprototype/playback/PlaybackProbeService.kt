@@ -58,6 +58,7 @@ import local.vkprototype.modules.MusicModule
 import local.vkprototype.modules.MusicService
 import local.vkprototype.modules.OriginalsBase
 import local.vkprototype.modules.ServiceRefusal
+import local.vkprototype.modules.removed
 import local.vkprototype.modules.service
 import local.vkprototype.modules.serviceOf
 import local.vkprototype.ui.MainActivity
@@ -85,7 +86,8 @@ import kotlin.math.roundToInt
 
 /** The player of the app and, through the media browser, of Android Auto: its lists are in [AutoLibrary]. */
 internal class PlaybackProbeService : MediaBrowserServiceCompat() {
-    data class OnlineTrack(val source: MusicSource, val query: String, val row: MusicRow)
+    /** [listTitle] names the artist, the album or the person whose list plays, as the list may be gone by then. */
+    data class OnlineTrack(val source: MusicSource, val query: String, val row: MusicRow, val listTitle: String? = null)
     inner class LocalBinder : Binder() {
         val service: PlaybackProbeService get() = this@PlaybackProbeService
     }
@@ -423,7 +425,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
 
     /** [page] is the list Android Auto showed: the car's lists are not kept in the screen's cache. */
     fun playOnline(source: MusicSource, query: String, row: MusicRow, page: VkListPage? = null, startAt: Long = 0,
-                   onResult: (Boolean) -> Unit = {}) {
+                   listTitle: String? = null, onResult: (Boolean) -> Unit = {}) {
         if (row.service == MusicService.VK && session == null) return onResult(false)
         val snapshot = listSnapshot(row.service, source, query)
         collectionSnapshot = snapshot.takeIf { source == MusicSource.COLLECTION }
@@ -435,7 +437,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val list = page ?: snapshot?.let { VkListPage(it.rows, it.nextPage) }
         // Another track of the same list keeps the later pages the queue has already loaded.
         adoptList(list?.rows.orEmpty().ifEmpty { listOf(row) }, list?.nextPage)
-        playOnlineTrack(OnlineTrack(source, query, row), onResult, startAt = startAt)
+        playOnlineTrack(OnlineTrack(source, query, row, listTitle), onResult, startAt = startAt)
     }
 
     /** Takes the fresh first pages of the playing list and keeps the later pages the queue has loaded after them. */
@@ -552,8 +554,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         val playing = online ?: return emptyList()
         val row = listedRow(playing)
         val module = module(row.service)
-        // Without an account of the service there is nobody to like the track for, so the car gets no such button.
-        val marked = if (module == null) inMyMusic(playing, row) else (row.key in module.liked).takeIf { module.signedIn }
+        // Without an account of the service there is nobody to like the track for, and Yandex Music cannot like one it has removed.
+        val marked = if (module == null) inMyMusic(playing, row) else (row.key in module.liked).takeIf { module.signedIn && !row.removed }
         return carActions(row, marked, favorites.any { it.matches(row) })
     }
 
@@ -602,7 +604,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         // A track left at its very end starts again.
         val position = state.positionMs?.takeIf { it < duration - 3_000 } ?: 0
         val place = LastTrack(playing?.source, playing?.query.orEmpty(), rows, at, queueCursor?.offset, player.shuffled,
-            position, duration).trimmed()
+            position, duration, playing?.listTitle).trimmed()
         last = place
         saves.launch { place.write(lastFile) }
     }
@@ -626,7 +628,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 // The track plays all the same; the tab loads the likes later.
             }
         }
-        playOnline(place.source, place.query, place.row, VkListPage(place.rows, place.next?.let { VkCursor(it) }), place.positionMs)
+        playOnline(place.source, place.query, place.row, VkListPage(place.rows, place.next?.let { VkCursor(it) }), place.positionMs,
+            place.listTitle)
     }
 
     private fun collectionChanged(row: MusicRow, added: Boolean) {

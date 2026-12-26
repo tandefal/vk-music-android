@@ -359,15 +359,17 @@ function keep() {
 setInterval(() => player.playing && keep(), 10_000);
 
 export function restore() {
-  setVolume(player.volume, player.muted);
   const kept = state.stored;
-  if (!kept?.queue?.[kept.at]) return;
-  const source = kept.from?.list;
-  Object.assign(player, { queue: kept.queue, at: kept.at });
-  player.from = kept.from && { title: kept.from.title, list: source && Object.assign(new List(source.service, source.source, source.query), { next: source.next }) };
-  pending = kept.position || null;
-  player.original = !!player.track.original;
-  emit('track');
+  if (kept?.queue?.[kept.at]) {
+    const source = kept.from?.list;
+    Object.assign(player, { queue: kept.queue, at: kept.at });
+    player.from = kept.from && { title: kept.from.title, list: source && Object.assign(new List(source.service, source.source, source.query), { next: source.next }) };
+    pending = kept.position || null;
+    player.original = !!player.track.original;
+    emit('track');
+  }
+  // The last step: it also writes the player down, and before the queue is back that would erase it.
+  setVolume(player.volume, player.muted);
 }
 
 /** «Слушать» on the main page. The tracks of the page and the mix are one batch, so VK is asked once. */

@@ -135,16 +135,25 @@ header { display: flex; align-items: flex-start; gap: 14px; padding: 18px 26px 0
 .shelf > button.next { right: -12px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 22px; }
 
-.card { display: block; width: 100%; min-width: 0; text-align: left; content-visibility: auto; contain-intrinsic-size: 140px 186px; }
+.card { min-width: 0; content-visibility: auto; contain-intrinsic-size: 140px 186px; }
+.card > button { display: block; width: 100%; text-align: left; }
+/* The card cuts off what is outside of it, so it shows the focus of its button itself. */
+.card > button:focus-visible { outline: 0; }
+.card:has(> :focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cover { position: relative; display: grid; place-items: center; aspect-ratio: 1; border-radius: 14px; background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 75%, #2b6bff), color-mix(in srgb, var(--accent) 45%, #111a4d)); color: #ffffffb0; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .cover .icon { width: 36%; height: 36%; stroke-width: 1.5; }
 .card .play { position: absolute; right: 9px; bottom: 9px; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: var(--accent); color: var(--on-accent); opacity: 0; translate: 0 6px; transition: .15s; box-shadow: 0 6px 18px #0008; }
 .card .play .icon { width: 18px; height: 18px; }
-.card:hover .play, .card:focus-visible .play, .card.playing .play { opacity: 1; translate: 0; }
+.card:hover .play, .card:has(> :focus-visible) .play, .card.playing .play { opacity: 1; translate: 0; }
 .card .badge { position: absolute; top: 7px; left: 7px; background: #0b0d14b8; color: #fff; }
 .card .name { margin-top: 9px; font-weight: 600; }
 .card .by { color: var(--dim); font-size: 13px; }
+
+/* The name of an artist leads to a page wherever a track shows it. */
+.artist { cursor: pointer; }
+.artist:hover { color: var(--text); text-decoration: underline; }
+.artist:focus-visible { outline-offset: -2px; }
 
 .art { position: relative; flex: none; }
 .art > .icon { position: absolute; right: -4px; bottom: -4px; width: 17px; height: 17px; }
@@ -152,7 +161,7 @@ header { display: flex; align-items: flex-start; gap: 14px; padding: 18px 26px 0
 
 /* The square cards of playlists carry their names inside. */
 .tile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; width: 100%; aspect-ratio: .97; padding: 0 10px 12px; border-radius: 15px; background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 82%, #3d2bc8), #2f55a8); color: #fff; text-align: center; overflow: hidden; isolation: isolate; box-shadow: inset 0 0 0 1px #ffffff1a; }
-.tile:hover { filter: brightness(1.1); }
+.tile:enabled:hover { filter: brightness(1.1); }
 .tile > .icon { position: absolute; top: 24%; width: 44px; height: 44px; color: #ffffffd0; }
 .tile img { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; }
 .tile img + * { text-shadow: 0 1px 8px #000a; }
@@ -163,9 +172,16 @@ header { display: flex; align-items: flex-start; gap: 14px; padding: 18px 26px 0
 .tile.own > .icon { color: #ffbd59; }
 .tile.new { background: var(--raised); color: var(--text); }
 .tile.new > .icon { color: var(--soft); stroke-width: 1.4; }
+/* Artists and people: a round picture with the name under it. */
+.tile.face { justify-content: flex-start; aspect-ratio: auto; padding: 0; background: none; color: var(--text); box-shadow: none; }
+.tile.face::before { content: none; }
+.tile.face .cover { width: 76%; margin-bottom: 8px; }
+.tile.face img { z-index: auto; }
+.tile.face .count { color: var(--dim); }
 
 /* Tracks */
-.tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.tools { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; }
+.tools .quiet { min-width: 0; }
 .tools .square { width: 34px; height: 34px; background: var(--raised); }
 .tools .square.on { background: color-mix(in srgb, var(--accent) 45%, var(--bg)); color: var(--text); }
 .table { margin-top: 26px; }
@@ -220,9 +236,11 @@ header { display: flex; align-items: flex-start; gap: 14px; padding: 18px 26px 0
 .group h2 .icon { width: 22px; height: 22px; }
 .group h2 .link { margin-left: auto; font-size: 13.5px; font-weight: 400; }
 
-/* The page of one playlist */
+/* The page of one playlist, album, artist or person */
 .album { display: flex; align-items: flex-end; gap: 24px; padding: 6px 0; }
-.album .cover { width: 168px; border-radius: 18px; }
+.album .cover { width: 168px; flex: none; border-radius: 18px; }
+.album.face { align-items: center; }
+.face .cover { border-radius: 50%; }
 .album h1 { font-size: 32px; }
 .album .about { margin: 6px 0 16px; color: var(--dim); }
 .album .buttons { display: flex; gap: 10px; }
@@ -268,7 +286,7 @@ button.set { width: 100%; text-align: left; }
 
 /* The player under the pages */
 #bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); align-items: center; gap: 18px; height: 78px; margin: 0 14px 12px; padding: 0 14px; border: 1px solid var(--line); border-radius: 18px; background: color-mix(in srgb, var(--accent) 12%, var(--side)); }
-.now { display: flex; align-items: center; gap: 13px; min-width: 0; text-align: left; }
+.now { display: flex; align-items: center; gap: 13px; min-width: 0; cursor: pointer; }
 .now .cover { width: 52px; flex: none; border-radius: 10px; }
 .now .texts { min-width: 0; }
 .now .title { display: flex; align-items: center; gap: 8px; font-family: inherit; font-weight: 600; }
@@ -433,7 +451,7 @@ dialog .about-app img { width: 74px; margin-bottom: 6px; }
 }
 
 /* The small player on top of other windows. All of it can be dragged; the grip in the corner shows that. */
-.only-mini { display: none; }
+body:not(.mini) .only-mini { display: none; }
 body.mini .only-mini { display: grid; }
 body.mini :is(#full, .grip) { cursor: move; }
 .grip { position: absolute; top: 5px; left: 5px; z-index: 2; place-items: center; width: 28px; height: 28px; border-radius: 99px; background: #0b0d1499; color: #fff; }
@@ -444,18 +462,27 @@ body.mini #full { display: block; animation: none; }
 body.mini #full .queue, body.mini #full .top .brand, body.mini #full canvas:not(.wave), body.mini .words-of-song, body.mini #full .bottom, body.mini .from { display: none; }
 body.mini #full .stage { display: block; height: 100%; padding: 14px; }
 body.mini #full .top { position: absolute; inset: 8px 8px auto auto; z-index: 2; height: 30px; }
-body.mini .big { grid-template: minmax(0, 1fr) / min(100vh - 28px, 38vw) minmax(0, 1fr); column-gap: 14px; height: 100%; padding: 0; align-items: center; }
+/* However tall the window is, the cover leaves the buttons and the volume the room they have at the usual size. */
+body.mini .big { grid-template: minmax(0, 1fr) / min(100vh - 28px, clamp(128px, 100vw - 312px, 38vw)) minmax(0, 1fr); column-gap: 14px; height: 100%; padding: 0; align-items: center; }
 body.mini .big > .cover { max-height: none; border-radius: 14px; }
 body.mini .big .extra, body.mini .update { display: none; }
 body.mini .big h1 { gap: 8px; padding-right: 36px; font-size: 16px; }
 body.mini .big h1 .badge { padding: 1px 7px 2px; font-size: 10.5px; }
 body.mini .big .info > .by { margin: 1px 36px 6px 0; font-size: 13px; }
-body.mini .big .keys { margin-top: 2px; }
-body.mini .big .keys > div { gap: 4px; }
+body.mini .big .keys { gap: 6px; margin-top: 2px; }
+body.mini .big .keys > div { gap: 0; }
+body.mini .big .keys > .only-mini { flex: 0 1 130px; min-width: 0; }
+body.mini .volume { gap: 2px; width: auto; min-width: 0; }
 body.mini .big .ghost { width: 30px; height: 30px; }
 body.mini .big .ghost .icon { width: 18px; height: 18px; }
 body.mini .big .round { width: 38px; height: 38px; }
 body.mini .big .round .icon { width: 17px; height: 17px; }
+/* As in the bar, a narrow window keeps the icon, and the wheel over it still sets the volume. */
+@media (width < 430px) {
+  body.mini .volume input { display: none; }
+  body.mini .big .keys > .only-mini { flex: none; }
+  body.mini .keys .ghost { width: 27px !important; }
+}
 
 /* The menu of the tray in a window of its own; what is around it stays clear for its shadow. */
 body.tray { display: block; padding: 14px; background: none; }

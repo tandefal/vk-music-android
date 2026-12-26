@@ -119,13 +119,23 @@ const SORTS = {
   duration: ['По длительности', (a, b) => a.duration - b.duration],
 };
 
+/** Artists and people are round. */
+const isFace = (source) => source === 'artist' || source === 'person';
+/** Tiles that open the lists of `cards`. */
+const cardTiles = (go, service, cards) => cards.map((card) => tile({ ...card, kind: isFace(card.source) ? 'face' : '',
+  note: card.closed ? 'Музыка закрыта' : card.source === 'artist' ? 'Исполнитель' : card.year, onclick: () => go(card.source, { service, ...card }) }));
+/** The cards of a list, drawn anew only when they change: their shelf would lose its place while the list grows. */
+const cardsOf = (source, draw, listen) => {
+  let shown;
+  return box(() => (shown = source.cards, shown.length > 0 && draw(shown)), (names, run) => listen(names, () => source.cards !== shown && run()), 'list');
+};
 const ownTile = (go, playlist) => tile({ title: playlist.title, count: playlist.tracks.length, cover: playlist.tracks.find((track) => track.cover)?.cover, name: 'star', kind: 'own',
   onclick: () => go('playlist', { id: playlist.id }) });
 const newTile = (go) => tile({ title: 'Новый плейлист', name: 'plus', kind: 'new', onclick: async () => {
   const playlist = await newPlaylist();
   if (playlist) go('playlist', { id: playlist.id });
 } });
-const accountTiles = (go, service) => folder(service).items.map((playlist) => tile({ ...playlist, onclick: () => go('playlist', { service, ...playlist }) }));
+const accountTiles = (go, service) => cardTiles(go, service, folder(service).items);
 
 function library(context) {
   const { page, go, listen, search, alive } = context;
@@ -174,6 +184,7 @@ function library(context) {
     if (mine.error?.kind === 'login' || state.settings.offline) return null;
     return shelf([
       tile({ title: SERVICES[service].likes, count: mine.total, name: 'heart', kind: service, onclick: () => mine.tracks.length && play(view(mine.tracks), 0, from) }),
+      service === 'vk' && tile({ title: 'Друзья', note: 'Их музыка', name: 'users', kind: service, onclick: () => go('friends') }),
       ...state.playlists.map((playlist) => ownTile(go, playlist)), newTile(go), ...accountTiles(go, service)]);
   };
   page.append(head('Моя музыка', h('div.tools', sort, views)), box(tiles, listen, 'folders playlists settings list'), place);
@@ -196,20 +207,31 @@ function playlists({ page, go, listen }) {
     }, listen, 'folders settings'));
 }
 
+/** The lists with a page of their own: their icon, how the player calls them and what stands in place of an empty one. */
+const LISTS = {
+  playlist: ['list-music', (title) => title, 'В плейлисте пока пусто'],
+  album: ['list-music', (title) => `Альбом «${title}»`, 'Треков здесь нет'],
+  artist: ['circle-user-round', (title) => `Исполнитель «${title}»`, 'Треков здесь нет'],
+  person: ['circle-user-round', (title) => `Музыка: ${title}`, 'Треков здесь нет'],
+};
+
+/** One page for a playlist, an album, an artist and a person. */
 function playlist(context) {
   const { page, params, go, listen } = context;
   const own = state.playlists.find((playlist) => playlist.id === params.id);
   if (!own && !params.service) return go('playlists');
-  const source = !own && list(params.service, 'playlist', params.id);
+  const source = !own && list(params.service, params.source, params.id);
+  const [name, call, blank] = LISTS[own ? 'playlist' : params.source];
   const tracks = () => (own ? own.tracks : source.tracks);
-  const from = () => ({ title: own?.title ?? params.title, list: source || undefined });
+  const title = () => own?.title ?? source.title ?? params.title;
+  const from = () => ({ title: call(title()), list: source || undefined });
   page.append(
     box(() => {
-      const cover = own ? own.tracks.find((track) => track.cover) : params;
+      const cover = own ? own.tracks.find((track) => track.cover) : { cover: source.cover ?? params.cover };
       const total = own ? own.tracks.length : source.total ?? params.count;
-      return h('div.album', picture(reachable(cover?.coverLarge ?? cover?.cover), own ? 'star' : 'list-music'), h('div',
-        h('h1', own?.title ?? params.title),
-        h('p.about', own ? 'Плейлист MusicHub' : SERVICES[params.service].full, total != null && ` · ${count(total)}`),
+      return h(isFace(params.source) ? 'div.album.face' : 'div.album', picture(reachable(cover?.coverLarge ?? cover?.cover), own ? 'star' : name), h('div',
+        h('h1', title()),
+        h('p.about', own ? 'Плейлист MusicHub' : SERVICES[params.service].full, params.year && ` · ${params.year}`, total != null && ` · ${count(total)}`),
         h('div.buttons',
           h('button.main', { type: 'button', disabled: !tracks().length, onclick: () => play(tracks(), 0, from()) }, icon('play', true), 'Слушать'),
           own && tool('pencil', 'Переименовать', async () => {
@@ -223,8 +245,30 @@ function playlist(context) {
             keepPlaylists();
           }))));
     }, listen, 'list playlists'),
+    source && cardsOf(source, (cards) => [h('div.head', h('h2', params.source === 'artist' ? 'Альбомы' : 'Плейлисты')), shelf(cardTiles(go, params.service, cards))], listen),
     table({ ...context, source, all: tracks, from: from(), playlist: own, services: !!own,
-      nothing: () => empty('list-music', 'В плейлисте пока пусто', own ? 'Добавляйте треки через меню «⋯» у трека. Подойдут треки из всех сервисов.' : null) }));
+      nothing: () => empty(name, blank, own ? 'Добавляйте треки через меню «⋯» у трека. Подойдут треки из всех сервисов.' : null) }));
+}
+
+/** The friends in VK. The field at the top filters them, and with Enter or the button it looks among all people. */
+function friends({ page, params, go, listen, search }) {
+  listen('query', ({ detail: entered }) => { if (entered) params.asked = search().trim(); });
+  page.append(box(() => {
+    const text = search().trim();
+    const everyone = !!text && params.asked === text;
+    const ask = (again) => (everyone ? folder('vk', again, 'people', { text }) : folder('vk', again, 'friends', {}));
+    const known = ask();
+    const words = text.toLowerCase().split(/\s+/);
+    const found = everyone ? known.items : known.items.filter(({ title }) => words.every((word) => title.toLowerCase().includes(word)));
+    const more = text && !everyone && h('button.quiet', { type: 'button', onclick: () => store.emit('query', true) }, icon('search'), h('span.cut', `Искать «${text}» среди всех`));
+    return [head(everyone ? 'Люди VK' : 'Друзья', h('div.tools', more)),
+      found.length ? h('div.grid', cardTiles(go, 'vk', found))
+        : known.loading ? waiting('vk')
+        : trouble({ service: 'vk', error: known.error, load: () => { ask(true); store.emit('folders'); } }, go)
+        ?? (everyone ? empty('search', 'Никого не нашли', 'Проверьте имя или ссылку.')
+          : text ? h('div.note', 'Среди друзей никого не нашли')
+          : empty('circle-user-round', 'Друзей пока нет', 'Поищите по имени или ссылке среди всех.'))];
+  }, listen, 'query folders settings'));
 }
 
 function charts(context) {
@@ -261,18 +305,21 @@ function search(context) {
   const tabs = ['all', ...enabled()];
   const open = tabs.includes(params.tab) ? params.tab : 'all';
   const from = (service) => ({ title: `Поиск: ${query}`, list: list(service, 'search', query) });
+  const artists = (service) => (cards) => shelf(cardTiles(go, service, cards));
   const group = (service) => {
     const found = list(service, 'search', query);
     const title = h('h2', mark(service), SERVICES[service].name, found.tracks.length > 3 && h('button.link', { type: 'button', onclick: () => go('search', { query, tab: service }) }, 'Все'));
     const rows = found.tracks.slice(0, 3).map((track, at) => row(track, at, { tracks: () => found.tracks, from: from(service), short: true }));
-    const body = rows.length ? rows : found.loading ? waiting(service) : h('div.note', found.error?.message ?? 'Ничего не нашлось',
+    const body = rows.length || found.cards.length ? rows : found.loading ? waiting(service) : h('div.note', found.error?.message ?? 'Ничего не нашлось',
       found.error?.kind === 'login' ? h('button.quiet', { type: 'button', onclick: () => signIn(service) }, 'Войти') : found.error && h('button.quiet', { type: 'button', onclick: () => found.load() }, 'Повторить'));
-    return h('section.group', title, body);
+    return h('section.group', title, found.cards.length > 0 && artists(service)(found.cards), body);
   };
   page.append(h('div.tabs', { role: 'tablist' }, tabs.map((tab) => h(tab === open ? 'button.on' : 'button', { type: 'button', role: 'tab', ariaSelected: tab === open, onclick: () => go('search', { query, tab }) },
     tab === 'all' ? 'Все' : SERVICES[tab].name))));
   if (open !== 'all') {
-    return void page.append(table({ ...context, source: list(open, 'search', query), short: true, from: from(open), nothing: () => empty('search', 'Ничего не нашлось', 'Проверьте запрос или поищите в другом сервисе.') }));
+    const found = list(open, 'search', query);
+    return void page.append(cardsOf(found, artists(open), listen), table({ ...context, source: found, short: true, from: from(open),
+      nothing: () => (found.cards.length ? h('div') : empty('search', 'Ничего не нашлось', 'Проверьте запрос или поищите в другом сервисе.')) }));
   }
   for (const service of enabled()) {
     const found = list(service, 'search', query);
@@ -281,6 +328,6 @@ function search(context) {
   }
 }
 
-export const pages = { home, library, playlists, charts, downloads, search, playlist, recent, recommended };
+export const pages = { home, library, playlists, charts, downloads, search, playlist, album: playlist, artist: playlist, person: playlist, friends, recent, recommended };
 /** The pages that show the chosen service. */
 export const OF_SERVICE = ['home', 'library', 'playlists', 'charts', 'recommended'];

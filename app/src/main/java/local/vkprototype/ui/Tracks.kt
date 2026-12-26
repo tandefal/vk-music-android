@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -70,14 +72,14 @@ internal fun rememberArtwork(url: String?, local: File?, maxSize: Int): Bitmap? 
 }
 
 @Composable
-internal fun ArtworkImage(bitmap: Bitmap?, modifier: Modifier = Modifier, corner: Dp = 10.dp) {
+internal fun ArtworkImage(bitmap: Bitmap?, modifier: Modifier = Modifier, corner: Dp = 10.dp, icon: ImageVector = AppIcons.MusicNote) {
     Box(modifier.clip(RoundedCornerShape(corner)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
         Crossfade(bitmap, Modifier.fillMaxSize(), label = "artwork") { image ->
             if (image != null) {
                 Image(remember(image) { image.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(AppIcons.MusicNote, null, Modifier.fillMaxSize(0.42f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(icon, null, Modifier.fillMaxSize(0.42f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -85,8 +87,8 @@ internal fun ArtworkImage(bitmap: Bitmap?, modifier: Modifier = Modifier, corner
 }
 
 @Composable
-internal fun Artwork(url: String?, local: File?, modifier: Modifier = Modifier, corner: Dp = 10.dp, maxSize: Int = 192) =
-    ArtworkImage(rememberArtwork(url, local, maxSize), modifier, corner)
+internal fun Artwork(url: String?, local: File?, modifier: Modifier = Modifier, corner: Dp = 10.dp, maxSize: Int = 192, icon: ImageVector = AppIcons.MusicNote) =
+    ArtworkImage(rememberArtwork(url, local, maxSize), modifier, corner, icon)
 
 /** Equalizer-like bars over the current cover; they freeze while playback is paused. */
 @Composable
@@ -219,9 +221,15 @@ internal fun MusicList(
     moreFailed: Boolean,
     loadMore: () -> Unit,
     onRowClick: (row: MusicRow, current: Boolean) -> Unit,
+    top: (@Composable () -> Unit)?,
     menu: @Composable ColumnScope.(row: MusicRow, close: () -> Unit) -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
+        if (top != null) item(key = "top") { top() }
+        if (rows.isEmpty() && !hasMore) item(key = "empty") {
+            Text("Треков здесь нет", Modifier.fillMaxWidth().padding(vertical = 24.dp), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
         itemsIndexed(rows, key = { _, row -> "${row.index}-${row.key}" }) { index, row ->
             val current = row.key == currentKey
             TrackRow(
@@ -274,6 +282,7 @@ internal fun DownloadsList(
     playing: Boolean,
     badges: Boolean,
     onRowClick: (track: OfflineTrack, current: Boolean) -> Unit,
+    artistItem: @Composable (row: MusicRow, close: () -> Unit) -> Unit,
     remove: (OfflineTrack) -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
@@ -286,6 +295,7 @@ internal fun DownloadsList(
             TrackRow(track.title, track.artist, null, track.cover, current, current && playing,
                 onClick = { onRowClick(track, current) }, modifier = Modifier.animateItem(), saved = true,
                 service = serviceOf(track.key).takeIf { badges }, uncensored = track.original) { close ->
+                artistItem(track.row, close)
                 DropdownMenuItem(
                     text = { Text("Удалить с телефона") },
                     leadingIcon = { Icon(AppIcons.Delete, null) },
@@ -331,8 +341,9 @@ internal fun StateMessage(
     progress: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    // Under the head of a page, on a small screen with large letters, the button is out of sight at first.
     Column(
-        Modifier.fillMaxSize().padding(barsPadding()).padding(32.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(barsPadding()).padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

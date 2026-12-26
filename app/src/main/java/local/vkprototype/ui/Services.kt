@@ -9,6 +9,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
@@ -79,10 +81,13 @@ internal fun ServiceSwitch(services: List<MusicService>, selected: MusicService,
 
 /**
  * The whole collection of the service and its playlists as square cover cards: «Моя музыка» in VK, «Мне нравится» with
- * [likes] tracks, once known, in the others. [selected] is the playlist id or empty for the collection.
+ * [likes] tracks, once known, in the others. [selected] is the playlist id or empty for the collection. VK also has
+ * [onFriends], which opens a page of its own.
  */
 @Composable
-internal fun PlaylistCards(service: MusicService, playlists: List<Playlist>?, likes: Int?, selected: String, onSelect: (String) -> Unit) {
+internal fun PlaylistCards(
+    service: MusicService, playlists: List<Playlist>?, likes: Int?, selected: String, onFriends: (() -> Unit)? = null, onSelect: (String) -> Unit,
+) {
     LazyRow(
         Modifier.fillMaxWidth().selectableGroup(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -93,13 +98,16 @@ internal fun PlaylistCards(service: MusicService, playlists: List<Playlist>?, li
             val vk = service == MusicService.VK
             PlaylistCard(if (vk) "Моя музыка" else "Мне нравится", if (vk) "Все треки" else likes?.let(::tracksCount).orEmpty(),
                 selected == "", { onSelect("") }) { corner ->
-                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(corner)).background(Brush.linearGradient(when (service) {
+                CardPicture(if (vk) AppIcons.MusicNote else AppIcons.Favorite, corner, when (service) {
                     MusicService.VK -> listOf(Color(0xFF0077FF), Color(0xFF7B4DFF), Color(0xFFB548C6))
                     MusicService.YANDEX -> listOf(Color(0xFFFF7A00), Color(0xFFFF3D6E), Color(0xFFB548C6))
                     MusicService.YOUTUBE -> listOf(Color(0xFFFF0033), Color(0xFFD5006D), Color(0xFF7B2FF7))
-                })), contentAlignment = Alignment.Center) {
-                    Icon(if (vk) AppIcons.MusicNote else AppIcons.Favorite, null, Modifier.size(36.dp), tint = Color.White)
-                }
+                })
+            }
+        }
+        if (onFriends != null) item(key = "friends") {
+            PlaylistCard("Друзья", "Их музыка", null, onFriends) { corner ->
+                CardPicture(AppIcons.Group, corner, listOf(Color(0xFF1FA67A), Color(0xFF0098C7), Color(0xFF0077FF)))
             }
         }
         items(playlists.orEmpty(), key = { it.id }) { playlist ->
@@ -111,16 +119,26 @@ internal fun PlaylistCards(service: MusicService, playlists: List<Playlist>?, li
 }
 
 @Composable
-private fun PlaylistCard(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit, picture: @Composable (corner: Dp) -> Unit) {
+private fun CardPicture(icon: ImageVector, corner: Dp, colors: List<Color>) {
+    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(corner)).background(Brush.linearGradient(colors)), contentAlignment = Alignment.Center) {
+        Icon(icon, null, Modifier.size(36.dp), tint = Color.White)
+    }
+}
+
+/** A square picture with its name. With [selected] it is one of the lists to choose from, without it a button. */
+@Composable
+internal fun PlaylistCard(title: String, subtitle: String, selected: Boolean?, onClick: () -> Unit, picture: @Composable (corner: Dp) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(12.dp)
-    Column(Modifier.width(96.dp).clip(shape).selectable(selected, role = Role.Tab, onClick = onClick).padding(bottom = 6.dp)) {
+    Column(Modifier.width(96.dp).clip(shape).then(
+        if (selected == null) Modifier.clickable(role = Role.Button, onClick = onClick)
+        else Modifier.selectable(selected, role = Role.Tab, onClick = onClick)).padding(bottom = 6.dp)) {
         // The chosen card gets a ring around its picture.
-        Box(Modifier.size(96.dp).then(if (selected) Modifier.border(3.dp, colors.primary, shape).padding(5.dp) else Modifier)) {
-            picture(if (selected) 8.dp else 12.dp)
+        Box(Modifier.size(96.dp).then(if (selected == true) Modifier.border(3.dp, colors.primary, shape).padding(5.dp) else Modifier)) {
+            picture(if (selected == true) 8.dp else 12.dp)
         }
         Text(title, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = if (selected) colors.primary else colors.onSurface)
+            color = if (selected == true) colors.primary else colors.onSurface)
         Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1, color = colors.onSurfaceVariant)
     }
 }

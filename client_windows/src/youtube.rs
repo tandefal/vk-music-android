@@ -106,9 +106,9 @@ impl Youtube {
         find(&answer, &["accountName"]).first().and_then(|name| words(name)).ok_or_else(|| Error::fault("YouTube не назвал аккаунт"))
     }
 
-    pub async fn playlists(&self) -> Result<Vec<Playlist>> {
+    pub async fn playlists(&self) -> Result<Vec<Card>> {
         let cookies = self.account_cookies()?;
-        let mut found: Vec<Playlist> = Vec::new();
+        let mut found: Vec<Card> = Vec::new();
         let mut body = json!({ "browseId": "FEplaylists" });
         loop {
             let answer = self.call("browse", body, Some(cookies.clone())).await?;
@@ -147,6 +147,7 @@ impl Youtube {
                 let at = now() as usize % start.len().max(1);
                 self.radio(start.get(at).ok_or_else(|| Error::fault("YouTube не нашёл музыку"))?.id()).await
             }
+            (Source::Artist | Source::Album | Source::Person, _) => Err(Error::fault("На YouTube этого нет")),
         }
     }
 
@@ -170,7 +171,7 @@ impl Youtube {
         let cookies = self.cookies.read().unwrap().clone();
         let tracks = queue(&self.call("next", body, cookies).await?);
         let next = tracks.last().map(|track| format!("{RADIO}{}", track.id()));
-        Ok(Page { tracks, next, total: None })
+        Ok(Page { tracks, next, ..Page::default() })
     }
 
     pub async fn like(&self, track: &Track, add: bool) -> Result<()> {
@@ -446,7 +447,7 @@ fn track(item: &Value, artist: Option<String>) -> Option<Track> {
 fn videos(answer: &Value) -> Page {
     let rows = find(answer, &["videoRenderer", "playlistVideoRenderer", "gridVideoRenderer", "compactVideoRenderer"]);
     let owner = |item: &Value| ["ownerText", "longBylineText", "shortBylineText"].into_iter().find_map(|name| words(&item[name]));
-    Page { tracks: unique(rows.into_iter().filter_map(|item| track(item, owner(item)))), next: continuation(answer), total: None }
+    Page { tracks: unique(rows.into_iter().filter_map(|item| track(item, owner(item)))), next: continuation(answer), ..Page::default() }
 }
 
 /// The tracks of a radio. A song may come wrapped together with its video, which would be the same track twice.
@@ -464,18 +465,18 @@ fn continuation(answer: &Value) -> Option<String> {
     rows.filter_map(|command| command["token"].as_str()).chain(old).find(|token| is_token(token)).map(str::to_owned)
 }
 
-fn playlists(answer: &Value) -> Vec<Playlist> {
+fn playlists(answer: &Value) -> Vec<Card> {
     let known = |id: &Value| id.as_str().filter(|id| re!("^[A-Za-z0-9_-]{2,120}$").is_match(id)).map(str::to_owned);
     let old = find(answer, &["playlistRenderer", "gridPlaylistRenderer"]).into_iter().filter_map(|item| {
         let count = item["videoCount"].as_str().and_then(|count| count.parse().ok());
-        Some(Playlist { id: known(&item["playlistId"])?, title: words(&item["title"])?, count, cover: cover(&item["thumbnail"]) })
+        Some(Card { id: known(&item["playlistId"])?, title: words(&item["title"])?, count, cover: cover(&item["thumbnail"]), ..Card::default() })
     });
     let new = find(answer, &["lockupViewModel"]).into_iter().filter(|item| item["contentType"] == "LOCKUP_CONTENT_TYPE_PLAYLIST").filter_map(|item| {
         let title = find(&item["metadata"], &["title"]).into_iter().find_map(|title| text(&title["content"]).or_else(|| words(title)))?;
         let picture = find(&item["contentImage"], &["sources"]).into_iter().find_map(|sources| {
             net::allowed(items(sources).last()?["url"].as_str()?, COVER_HOSTS).map(|url| url.to_string())
         });
-        Some(Playlist { id: known(&item["contentId"])?, title, count: None, cover: picture })
+        Some(Card { id: known(&item["contentId"])?, title, cover: picture, ..Card::default() })
     });
     old.chain(new).collect()
 }

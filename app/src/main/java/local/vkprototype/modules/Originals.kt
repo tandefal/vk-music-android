@@ -10,10 +10,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import local.vkprototype.vkweb.MusicArtist
+import local.vkprototype.vkweb.MusicCard
+import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
+import local.vkprototype.vkweb.MusicSource
 import local.vkprototype.vkweb.VkStream
 import local.vkprototype.vkweb.downloadFile
 import local.vkprototype.vkweb.offlineUrl
+import local.vkprototype.ymusic.parseYandexTrack
+import local.vkprototype.ymusic.yandexArtists
+import local.vkprototype.ymusic.yandexCover
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -26,25 +33,77 @@ import java.nio.file.StandardCopyOption
 import java.util.Locale
 import kotlin.math.abs
 
-/** The uncensored recording of a track, with its [title] when the service has changed it and its [words] when the base has them. */
-internal class Original(val id: String, val audio: URI, val durationMs: Long?, val words: URI?, val title: String?)
+/** The uncensored recording of a track, with its [words] when the base has them. */
+internal class Original(val id: String, val audio: URI, val durationMs: Long?, val words: URI?)
+
+/**
+ * What a track of Yandex Music is really called and by whom: the service has changed the title, or the track is there under
+ * the name of whoever has uploaded it again. Null and empty when the base has nothing to correct.
+ */
+internal class TrueNames(val title: String?, val artists: List<MusicArtist>)
+
+/** An album of Yandex Music as it was: the ids of all its [tracks] in order. Without a [title] Yandex Music still tells the rest. */
+internal class OriginalAlbum(
+    val id: String, val title: String?, val date: String, val cover: String?, val artists: List<String>, val tracks: List<String>,
+)
+
+/** The base has numbers of its own for the tracks Yandex Music has removed; with one of them any request there fails. */
+internal fun isRemoved(yandexId: String): Boolean = (yandexId.toLongOrNull() ?: 0) >= 600_000_000_000_000
+
+/** A track of Yandex Music that only the base of originals has. */
+internal val MusicRow.removed: Boolean get() = service == MusicService.YANDEX && isRemoved(serviceId)
 
 /**
  * The base of F_ckCensor: originals of the tracks Russian services censor or take down. It knows a track by its Yandex Music
  * id; [byTitle] has the names of the artists with each original, [censoredMs] the lengths of the tracks at Yandex Music.
+ * [names] are the true ones, [removed] the tracks that are not there any more, as rows of its lists, and [popular] orders the
+ * tracks of an artist.
  */
 internal class Originals(
     private val byId: Map<String, Original>, private val byTitle: Map<String, List<Pair<Set<String>, Original>>>,
-    private val censoredMs: Map<String, Long> = emptyMap(),
+    private val names: Map<String, TrueNames>, private val removed: Map<String, MusicRow>, private val albums: Map<String, OriginalAlbum>,
+    private val popular: Map<String, List<String>>, private val censoredMs: Map<String, Long> = emptyMap(),
 ) {
     val size: Int get() = byId.size
 
-    /** The ids whose length at Yandex Music is not known yet; the base numbers its own tracks from 600000000000000. */
-    val unmeasured: List<String> get() = byId.keys.filter { it.length < 15 && it !in censoredMs }
+    /** The ids whose length at Yandex Music is not known yet. */
+    val unmeasured: List<String> get() = byId.keys.filter { !isRemoved(it) && it !in censoredMs }
 
-    fun measured(censoredMs: Map<String, Long>) = Originals(byId, byTitle, censoredMs)
+    fun measured(censoredMs: Map<String, Long>) = Originals(byId, byTitle, names, removed, albums, popular, censoredMs)
 
     fun yandex(id: String): Original? = byId[id]
+
+    fun names(id: String): TrueNames? = names[id]
+
+    fun removed(id: String): MusicRow? = removed[id]
+
+    fun album(id: String): OriginalAlbum? = albums[id]
+
+    /**
+     * The tracks of an artist whom Yandex Music has with the [listed] ones: before them stand those it has removed or shows under
+     * other names, the popular first. One uploaded there again under the title of a removed track gives way to that track, which
+     * is uncensored and needs no Plus.
+     */
+    fun tracksOf(artist: String, listed: List<String>): List<String> {
+        val own = names.filter { (id, known) -> known.artists.any { it.id == artist } && (!isRemoved(id) || id in removed) }
+        val titles = own.filterKeys(::isRemoved).values.mapNotNull { it.title }.map(::plainName).toSet()
+        return ((popular[artist].orEmpty().filter(own::containsKey) + own.keys).distinct() - listed.toSet() + listed)
+            .filter { id -> isRemoved(id) || names[id]?.title.let { it == null || plainName(it) !in titles } }
+    }
+
+    /** The albums of an artist the base tells about, the newest first: most of them Yandex Music has removed. */
+    fun albumsOf(artist: String): List<OriginalAlbum> =
+        albums.values.filter { it.title != null && artist in it.artists }.sortedByDescending { it.date }
+
+    /** The removed tracks that fit [text]: by the title, maybe together with the artist, and by the artist alone. */
+    fun search(text: String): Pair<List<MusicRow>, List<MusicRow>> = removed.values
+        .filter { plainName(text).length > 1 && nameFits(text, it.title, it.artist) }
+        .partition { nameFits(text, it.title) || !nameFits(text, it.artist) }
+
+    /** The artists of removed tracks that fit [text]; the base has no photos, so the newest album lends its cover. */
+    fun artists(text: String): List<MusicCard> = removed.values.flatMap { it.artists }.distinctBy { it.id }
+        .filter { plainName(text).length > 1 && nameFits(text, it.name) }
+        .map { MusicCard(MusicListKey(MusicSource.ARTIST, it.id), it.name, "Исполнитель", albumsOf(it.id).firstOrNull()?.cover) }
 
     /** The originals under the artist and the title of a VK track. */
     private fun named(row: MusicRow): List<Original> {
@@ -76,6 +135,11 @@ internal class Originals(
 internal fun parseOriginals(list: String, table: String): Originals {
     val byId = HashMap<String, Original>()
     val byTitle = HashMap<String, MutableList<Pair<Set<String>, Original>>>()
+    // In the order of the base, which goes by the numbers as text.
+    val names = sortedMapOf<String, TrueNames>()
+    val removed = sortedMapOf<String, MusicRow>()
+    val albums = HashMap<String, OriginalAlbum>()
+    val popular = HashMap<String, List<String>>()
     fun name(id: String, title: String, artists: List<String>) {
         val original = byId[id] ?: return
         byTitle.getOrPut(plainName(title)) { mutableListOf() } += artists.flatMap(::artistNames).toSet() to original
@@ -92,38 +156,68 @@ internal fun parseOriginals(list: String, table: String): Originals {
                 val audio = baseLink(storage.optString("urlTemplate").replace("%%", id) + version) ?: continue
                 val detail = details.optJSONObject(id)
                 byId[id] = Original(id, audio, item?.optLong("durationMs")?.takeIf { it > 0 },
-                    detail?.optJSONObject("__fckCensor")?.optString("lyrics")?.let(::baseLink),
-                    detail?.optString("title")?.takeIf(String::isNotEmpty))
+                    detail?.optJSONObject("__fckCensor")?.optString("lyrics")?.let(::baseLink))
             }
         }
-        // Tracks Yandex Music no longer has at all are named here.
-        for (id in details.keys()) {
-            val detail = details.optJSONObject(id) ?: continue
+        val covers = HashMap<String, String?>()
+        for ((id, album) in source.optJSONObject("albums").entries()) {
+            val volumes = album.optJSONArray("volumes")
+            val tracks = (0 until (volumes?.length() ?: 0)).flatMap { volumes?.optJSONArray(it).objects() }.map { it.opt("id").toString() }
+            val cover = album.optString("coverUri").let { baseLink(it)?.toString() ?: yandexCover(it) }
+            albums[id] = OriginalAlbum(id, album.optString("title").takeIf(String::isNotEmpty), album.optString("releaseDate"), cover,
+                album.optJSONArray("artists").objects().map { it.opt("id").toString() }, tracks)
+            tracks.associateWithTo(covers) { cover }
+        }
+        // Tracks Yandex Music has renamed, lists under other artists or no longer has at all are named here.
+        for ((id, detail) in details.entries()) {
+            names[id] = TrueNames(detail.optString("title").takeIf(String::isNotEmpty), yandexArtists(detail))
             name(id, detail.optString("title"), detail.optJSONArray("artists").objects().map { it.optString("name") })
+            val original = byId[id]?.takeIf { isRemoved(id) } ?: continue
+            // What the base says of a track has the same names as the answers of Yandex Music.
+            parseYandexTrack(detail.put("id", id).put("durationMs", original.durationMs), 0)?.let { removed[id] = it.copy(cover = covers[id]) }
+        }
+        for ((id, artist) in source.optJSONObject("artists").entries()) {
+            val order = artist.optJSONObject("__fckCensor")?.optJSONArray("popular") ?: continue
+            popular[id] = List(order.length(), order::optString)
         }
     }
     for (line in table.lineSequence()) {
         val (title, id, artists) = tableRow.find(line.replace(entity, "&"))?.destructured ?: continue
         name(id, title, tableArtist.findAll(artists).map { it.groupValues[1] }.toList())
     }
-    return Originals(byId, byTitle)
+    return Originals(byId, byTitle, names, removed, albums, popular)
 }
 
-private val originalHosts = setOf("s3.spb.sprinthost.ru", "raw.githubusercontent.com")
+internal val ORIGINAL_HOSTS = setOf("s3.spb.sprinthost.ru", "raw.githubusercontent.com")
 private val tableRow = Regex("""\| \[(.*)]\(https://music\.yandex\.ru/track/(\d+)\) \| (.*) \|$""")
 private val tableArtist = Regex("""\[(.*?)]\(https://music\.yandex\.ru/artist/\d+\)""")
 private val entity = Regex("&[a-z]+;")
 private val credits = Regex("""(?<=[\s(\[;])(?:feat|ft|prod)\b[^)\];]*""", RegexOption.IGNORE_CASE)
 private val artistBreak = Regex("""[,;/&]|\s(?:feat|ft)\b|\s[xх×и]\s""", RegexOption.IGNORE_CASE)
 
-private fun JSONArray?.objects(): List<JSONObject> = (0 until (this?.length() ?: 0)).mapNotNull { this?.optJSONObject(it) }
+internal fun JSONArray?.objects(): List<JSONObject> = (0 until (this?.length() ?: 0)).mapNotNull { this?.optJSONObject(it) }
+
+private fun JSONObject?.entries(): List<Pair<String, JSONObject>> =
+    this?.keys()?.asSequence()?.mapNotNull { key -> optJSONObject(key)?.let { key to it } }?.toList().orEmpty()
 
 /** The base writes its links without https. */
-private fun baseLink(text: String): URI? = offlineUrl(if ("://" in text) text else "https://$text", originalHosts)
+private fun baseLink(text: String): URI? = offlineUrl(if ("://" in text) text else "https://$text", ORIGINAL_HOSTS)
 
 /** Letters and digits alone: the services write one name with different marks and put «feat.» and «prod.» in different places. */
 private fun plainName(name: String): String =
     name.replace(credits, "").lowercase(Locale.ROOT).replace('ё', 'е').filter(Char::isLetterOrDigit)
+
+private val notInWords = Regex("[^\\p{L}\\p{Nd}]+")
+private fun plainWords(name: String): List<String> =
+    name.replace(credits, "").split(notInWords).map(::plainName).filter(String::isNotEmpty)
+
+/** Whether every word of [text] begins a word of one of the [names], which may run on: «gonefludd» fits «GONE.Fludd». */
+internal fun nameFits(text: String, vararg names: String): Boolean {
+    val words = names.map(::plainWords)
+    return plainWords(text).all { typed ->
+        words.any { name -> name.indices.any { name.drop(it).joinToString("").startsWith(typed) } }
+    }
+}
 
 /** Each artist of the line and the whole line, as some names have a comma or an ampersand of their own. */
 private fun artistNames(line: String): Set<String> =
@@ -236,7 +330,7 @@ internal class OriginalsBase(private val folder: File, private val scope: Corout
 
     /** The link of [original], or null while its server is silent: then the service's own audio plays. */
     suspend fun stream(original: Original): VkStream? = withContext(Dispatchers.IO) {
-        VkStream(original.audio, 0, AGENT, originalHosts, cacheKey = original.audio.toString(), original = true).takeIf { answers(it.uri) }
+        VkStream(original.audio, 0, AGENT, ORIGINAL_HOSTS, cacheKey = original.audio.toString(), original = true).takeIf { answers(it.uri) }
     }
 
     /** Asked before the player, which would wait for a silent server for half a minute. */

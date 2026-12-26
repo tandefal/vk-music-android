@@ -3,6 +3,7 @@ package local.vkprototype.vkweb
 import local.vkprototype.modules.Lyrics
 import local.vkprototype.modules.MusicService
 import local.vkprototype.modules.ServiceLoginRequired
+import local.vkprototype.ui.tracksCount
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -16,25 +17,37 @@ internal class VkListLoginRequired : ServiceLoginRequired(MusicService.VK)
 
 internal class VkApiError(val code: Int) : IOException("VK rejected the music request ($code)")
 
-/** Why a VK list did not load, in words for the user: the network, a refusal by VK or an answer the app cannot read. */
-internal data class ListFailure(val title: String, val hint: String)
+/**
+ * Why a VK list did not load, in words for the user: the network, a refusal by VK or an answer the app cannot read. Asking
+ * again does not help with the [closed] music of another person.
+ */
+internal data class ListFailure(val title: String, val hint: String, val closed: Boolean = false)
 
-internal fun listFailure(error: Exception): ListFailure = when (error) {
-    is VkApiError -> when (error.code) {
-        6, 9, 29 -> ListFailure("VK ограничил число запросов", "Подождите минуту и повторите")
-        14 -> ListFailure("VK просит пройти проверку", "Подождите несколько минут и повторите")
+internal fun listFailure(error: Exception, source: MusicSource? = null): ListFailure = when (error) {
+    is VkApiError -> when {
+        error.code in closedMusic && source in ofPeople ->
+            ListFailure("Музыка закрыта", "Владелец страницы открыл её не для всех", closed = true)
+        error.code in setOf(6, 9, 29) -> ListFailure("VK ограничил число запросов", "Подождите минуту и повторите")
+        error.code == 14 -> ListFailure("VK просит пройти проверку", "Подождите несколько минут и повторите")
         else -> ListFailure("VK отклонил запрос", "Код ошибки VK: ${error.code}")
     }
     is JSONException -> ListFailure("VK прислал непонятный ответ", "Возможно, VK изменил формат. Повторите позже")
     else -> ListFailure("Нет связи с VK", "Проверьте подключение к интернету")
 }
 
+/** No access, a deleted page, a private one, and the usual answer: the audio is closed. */
+private val closedMusic = setOf(15, 18, 30, 201)
+private val ofPeople = setOf(MusicSource.PERSON, MusicSource.ALBUM)
+
 internal class VkCursor(val offset: Int, val block: String? = null, val from: String? = null)
 
-internal data class VkListPage(val rows: List<MusicRow>, val nextPage: VkCursor? = null)
+/** The first page brings the [head] of a list that has one. */
+internal data class VkListPage(val rows: List<MusicRow>, val nextPage: VkCursor? = null, val head: ListHead? = null)
 
-/** A playlist or album of the account; [key] is "owner_id_playlist_id" with "_access_key" when VK gives one. */
-internal data class VkPlaylist(val key: String, val title: String, val count: Int, val cover: String?)
+/** A playlist or album; [key] is "owner_id_playlist_id" with "_access_key" when VK gives one. */
+internal data class VkPlaylist(val key: String, val title: String, val count: Int, val cover: String?, val year: Int = 0) {
+    fun card(note: String) = MusicCard(MusicListKey(MusicSource.ALBUM, key), title, note, cover)
+}
 
 internal class VkMusicListClient {
     @Volatile private var libraryId: String? = null
@@ -46,6 +59,11 @@ internal class VkMusicListClient {
         return withToken(cookie, userAgent) { token ->
             fun api(method: String, vararg params: Pair<String, String>): JSONObject =
                 call(method, params.toMap(), token, userAgent)
+            // The later pages of My Music and of an artist, which are blocks of the catalog.
+            if (cursor?.block != null && cursor.from != null) {
+                val response = api("catalog.getBlockItems", "block_id" to cursor.block, "start_from" to cursor.from)
+                return@withToken parseLibraryPage(response, response.getJSONObject("block"), cursor)
+            }
             when (key.source) {
                 MusicSource.MIX -> {
                     val params = mutableMapOf("mix_id" to "common", "count" to mixBatch.toString(),
@@ -58,10 +76,7 @@ internal class VkMusicListClient {
                     VkListPage(rows, VkCursor(offset + rows.size).takeIf { rows.isNotEmpty() })
                 }
                 MusicSource.COLLECTION -> {
-                    if (cursor?.block != null && cursor.from != null) {
-                        val response = api("catalog.getBlockItems", "block_id" to cursor.block, "start_from" to cursor.from)
-                        parseLibraryPage(response, response.getJSONObject("block"), cursor)
-                    } else if (cursor != null) {
+                    if (cursor != null) {
                         // An offset alone asks for long pages, for the car: the catalog of the screen starts with 15 tracks.
                         parseVkAudioPage(api("audio.get", "count" to audioPage.toString(), "offset" to offset.toString()), offset)
                     } else {
@@ -85,9 +100,31 @@ internal class VkMusicListClient {
                 MusicSource.SEARCH -> {
                     val response = api("catalog.getAudioSearch", "query" to key.query,
                         "need_blocks" to "1", "screen_ref" to "search_music_service")
-                    VkListPage(parseVkSearchRows(response))
+                    VkListPage(parseVkSearchRows(response), head = ListHead(cards = parseVkArtistLinks(response)))
                 }
-                MusicSource.PLAYLIST -> {
+                // A queue kept from the last start knows its place only by number, so it reads the artist again and passes
+                // over the tracks it has.
+                MusicSource.ARTIST -> {
+                    if (!artistId.matches(key.query)) throw IOException("Invalid VK artist id")
+                    parseVkArtist(api("catalog.getAudioArtist", "artist_id" to key.query, "need_blocks" to "1"))
+                }
+                MusicSource.PERSON -> {
+                    if (!personId.matches(key.query)) throw IOException("Invalid VK person id")
+                    val page = parseVkAudioPage(api("audio.get", "owner_id" to key.query, "count" to audioPage.toString(),
+                        "offset" to offset.toString()), offset)
+                    if (cursor != null) return@withToken page
+                    val playlists = try {
+                        playlistsOf(key.query, token, userAgent)
+                    } catch (_: IOException) {
+                        // The tracks are there all the same.
+                        emptyList()
+                    } catch (_: JSONException) {
+                        emptyList()
+                    }
+                    page.copy(head = ListHead(cards = playlists.map { it.card(tracksCount(it.count)) }))
+                }
+                MusicSource.PEOPLE -> VkListPage(emptyList(), head = ListHead(cards = parseVkPeople(people(key.query, token, userAgent))))
+                MusicSource.PLAYLIST, MusicSource.ALBUM -> {
                     if (!playlistKey.matches(key.query)) throw IOException("Invalid VK playlist key")
                     val parts = key.query.split('_')
                     parseVkAudioPage(api("audio.get", *listOfNotNull("owner_id" to parts[0], "playlist_id" to parts[1],
@@ -106,8 +143,30 @@ internal class VkMusicListClient {
             response.getJSONArray("response").getJSONObject(0).getLong("id").toString()
         }
         userId = owner
-        parseVkPlaylists(call("audio.getPlaylists", mapOf("owner_id" to owner, "count" to "100"), token, userAgent)
-            .getJSONArray("items"))
+        playlistsOf(owner, token, userAgent)
+    }
+
+    private fun playlistsOf(owner: String, token: String, userAgent: String): List<VkPlaylist> = parseVkPlaylists(
+        call("audio.getPlaylists", mapOf("owner_id" to owner, "count" to "100"), token, userAgent).getJSONArray("items"))
+
+    /** All the friends, the closest first, or the people of VK found by [query]: a name, or a link to a page and the like. */
+    private fun people(query: String, token: String, userAgent: String): JSONArray {
+        val fields = mapOf("fields" to "photo_100,can_see_audio")
+        val page = vkPageName(query)
+        if (page != null) {
+            val response = post("$apiOrigin/method/users.get?$apiQuery", fields + mapOf("user_ids" to page, "access_token" to token), userAgent)
+            checkApiError(response)
+            return response.getJSONArray("response")
+        }
+        if (query.isNotEmpty()) return call("users.search", fields + mapOf("q" to query, "count" to "100"), token, userAgent).getJSONArray("items")
+        val friends = JSONArray()
+        do {
+            val part = call("friends.get", fields + mapOf("order" to "hints", "count" to friendsPage.toString(),
+                "offset" to friends.length().toString()), token, userAgent)
+            val items = part.getJSONArray("items")
+            for (index in 0 until items.length()) friends.put(items.get(index))
+        } while (items.length() > 0 && friends.length() < part.optInt("count"))
+        return friends
     }
 
     private fun librarySectionId(response: JSONObject): String {
@@ -276,7 +335,8 @@ internal class VkMusicListClient {
                 while (true) {
                     val count = reader.read(buffer)
                     if (count < 0) break
-                    if (body.length + count > 2_000_000) throw IOException("VK music response is too large")
+                    // Two hundred tracks of the catalog, each with its links, take about a million and a half.
+                    if (body.length + count > 4_000_000) throw IOException("VK music response is too large")
                     body.append(buffer, 0, count)
                 }
                 JSONObject(body.toString())
@@ -300,6 +360,8 @@ internal class VkMusicListClient {
         // One request covers about an hour of the mix, so the stream rarely asks VK for more.
         private const val mixBatch = 20
         private const val audioPage = 200
+        private const val friendsPage = 2_000
+        private val personId = Regex("\\d{1,20}")
         private val trackKey = Regex("-?\\d+_\\d+")
         private val accessKey = Regex("[a-zA-Z0-9]{1,100}")
         private val librarySection = Regex("[?&]section=my(?:&|$)")
@@ -309,25 +371,97 @@ internal class VkMusicListClient {
 private class VkListTokenExpired : IOException()
 
 private val playlistKey = Regex("-?\\d+_\\d+(?:_[a-zA-Z0-9]{1,100})?")
+/** The number of an artist or the name in the link to the page. */
+private val artistId = Regex("[A-Za-z0-9_.-]{1,100}")
+/** The page in a link to VK; the address of someone's music, «audios123», holds the id of the page. */
+private val pageLink = Regex("(?:https?://)?(?:(?:www|m)\\.)?vk\\.(?:com|ru)/(?:audios(?=\\d+(?:[/?#]|$)))?([a-z0-9_.]{1,64})(?:[/?#].*)?", RegexOption.IGNORE_CASE)
+private val pageName = Regex("@([a-z0-9_.]{1,64})|((?:id)?\\d{1,20})", RegexOption.IGNORE_CASE)
+
+/**
+ * What `users.get` takes of a link to a page of VK, «@name», «id123» or «123»: the id or the screen name. Null when [text] is
+ * something else, such as the name of a person to search for.
+ */
+internal fun vkPageName(text: String): String? =
+    (pageLink.matchEntire(text) ?: pageName.matchEntire(text))?.groupValues?.drop(1)?.first(String::isNotEmpty)?.lowercase(Locale.ROOT)
+
+/**
+ * People of VK as cards that open their music; those with closed music come last and open nothing. VK often does not say
+ * whether the music of a stranger is open: then the card opens, and VK may refuse the list.
+ */
+internal fun parseVkPeople(items: JSONArray): List<MusicCard> = (0 until items.length()).mapNotNull(items::optJSONObject)
+    .filter { it.optLong("id") > 0 }.distinctBy { it.optLong("id") }.mapNotNull { person ->
+        val name = listOf("first_name", "last_name").map { person.optString(it).trim() }.filter(String::isNotEmpty).joinToString(" ")
+        val closed = person.optInt("can_see_audio", 1) == 0 || person.has("deactivated")
+        if (name.isEmpty()) null
+        else MusicCard(if (closed) null else MusicListKey(MusicSource.PERSON, person.optLong("id").toString()), name.take(200),
+            if (closed) "Музыка закрыта" else "", vkPicture(person.optString("photo_100")))
+    }.sortedBy { it.list == null }
+
+/** The page of an artist: the first tracks, which go on like My Music, and the releases of the artist, without those of others. */
+internal fun parseVkArtist(response: JSONObject): VkListPage {
+    val artist = response.getJSONArray("artists").getJSONObject(0)
+    val playlists = response.optJSONArray("playlists") ?: JSONArray()
+    val own = (0 until playlists.length()).mapNotNull(playlists::optJSONObject)
+        .filter { release -> vkArtists(release, "main_artists").any { it.id == artist.optString("id") } }
+    val tracks = defaultBlocks(response).firstOrNull { it.has("audios_ids") }
+    return (if (tracks != null) parseLibraryPage(response, tracks, null) else VkListPage(emptyList())).copy(
+        head = ListHead(artist.optString("name").trim().take(200).ifEmpty { null }, vkPicture(artist.optJSONArray("photo")),
+            parseVkPlaylists(JSONArray(own)).map { it.card(if (it.year > 0) it.year.toString() else "") }))
+}
+
+/** The artists of a search answer: it links to their pages, and in the same list to the curators of VK. */
+internal fun parseVkArtistLinks(response: JSONObject): List<MusicCard> {
+    val links = response.optJSONArray("links") ?: return emptyList()
+    return (0 until links.length()).mapNotNull(links::optJSONObject)
+        .filter { it.optJSONObject("meta")?.optString("content_type") == "artist" }.mapNotNull { link ->
+            val id = link.optString("url").substringAfter("/artist/", "").substringBefore('?').takeIf(artistId::matches)
+            val name = link.optString("title").trim()
+            if (id == null || name.isEmpty()) null
+            else MusicCard(MusicListKey(MusicSource.ARTIST, id), name.take(200), "Исполнитель", vkPicture(link.optJSONArray("image")))
+        }.distinctBy { it.list }
+}
+
+/** The artists VK names in a track or an album; the «Various Artists» of a compilation have no page and no id. */
+private fun vkArtists(item: JSONObject, vararg fields: String): List<MusicArtist> = fields.flatMap { field ->
+    val artists = item.optJSONArray(field)
+    (0 until (artists?.length() ?: 0)).mapNotNull { artists?.optJSONObject(it) }.mapNotNull { artist ->
+        val name = artist.optString("name").trim()
+        artist.optString("id").takeIf { artistId.matches(it) && name.isNotEmpty() }?.let { MusicArtist(it, name.take(200)) }
+    }
+}.distinctBy { it.id }
+
+private fun vkPicture(url: String?): String? = url?.takeIf { it.startsWith("https://") && it.length <= 2048 }
+
+/** Of a picture in several sizes, the smallest that is still sharp on the head of a page. */
+private fun vkPicture(sizes: JSONArray?): String? {
+    val all = (0 until (sizes?.length() ?: 0)).mapNotNull { sizes?.optJSONObject(it) }.sortedBy { it.optInt("width") }
+    return vkPicture((all.firstOrNull { it.optInt("width") >= 300 } ?: all.lastOrNull())?.optString("url"))
+}
 
 /**
  * Playlists of `audio.getPlaylists`. One the account added from someone else opens through its `original`, which holds
  * the tracks; the cover is the playlist's own picture or the first one VK puts together from its tracks.
  */
 internal fun parseVkPlaylists(items: JSONArray): List<VkPlaylist> = buildList {
-    for (index in 0 until items.length().coerceAtMost(100)) {
+    for (index in 0 until items.length()) {
         val item = items.optJSONObject(index) ?: continue
         val original = item.optJSONObject("original")
         val owner = (original ?: item).optLong("owner_id")
         val id = original?.optLong("playlist_id") ?: item.optLong("id")
         val key = listOf(owner.toString(), id.toString(), (original ?: item).optString("access_key"))
             .filter(String::isNotEmpty).joinToString("_")
-        val title = item.optString("title").trim()
+        val title = versionedTitle(item)
         if (owner == 0L || id <= 0L || title.isBlank() || !playlistKey.matches(key)) continue
         val photo = item.optJSONObject("photo") ?: item.optJSONArray("thumbs")?.optJSONObject(0)
-        val cover = photo?.optString("photo_300")?.takeIf { it.startsWith("https://") && it.length <= 2048 }
-        add(VkPlaylist(key, title.take(300), item.optInt("count").coerceAtLeast(0), cover))
+        add(VkPlaylist(key, title.take(300), item.optInt("count").coerceAtLeast(0), vkPicture(photo?.optString("photo_300")),
+            item.optInt("year")))
     }
+}
+
+/** VK keeps «Remix», «Live» or «Remastered 2014» apart from the name. */
+private fun versionedTitle(item: JSONObject): String {
+    val version = if (item.isNull("subtitle")) "" else item.optString("subtitle").trim()
+    return item.optString("title").trim().let { if (version.isEmpty() || it.isEmpty()) it else "$it ($version)" }
 }
 
 internal fun parseLibraryPage(response: JSONObject, block: JSONObject, cursor: VkCursor?): VkListPage {
@@ -399,22 +533,20 @@ internal fun parseVkAudioRows(items: JSONArray, offset: Int): List<MusicRow> = b
         val audio = items.optJSONObject(index) ?: continue
         val owner = audio.optLong("owner_id")
         val id = audio.optLong("id")
-        val title = audio.optString("title").trim()
+        val title = versionedTitle(audio)
         if (owner == 0L || id <= 0L || title.isBlank()) continue
-        // VK keeps «Remix» or «Remastered 2014» apart from the name.
-        val version = if (audio.isNull("subtitle")) "" else audio.optString("subtitle").trim()
         val duration = audio.optInt("duration").coerceAtLeast(0)
         val thumb = audio.optJSONObject("thumb") ?: audio.optJSONObject("album")?.optJSONObject("thumb")
-        val cover = thumb?.optString("photo_300")?.takeIf { it.startsWith("https://") && it.length <= 2048 }
-        add(MusicRow(owner.toString() + "_" + id, index + offset,
-            (if (version.isEmpty()) title else "$title ($version)").take(300), audio.optString("artist").trim().take(300),
-            String.format(Locale.ROOT, "%d:%02d", duration / 60, duration % 60), audio.opt("like") as? Boolean, cover,
-            audio.optString("access_key").takeIf(String::isNotBlank), audio.optLong("track_id").takeIf { it > 0 },
-            (duration * 1_000L).takeIf { it > 0 }))
+        add(MusicRow(owner.toString() + "_" + id, index + offset, title.take(300), audio.optString("artist").trim().take(300),
+            String.format(Locale.ROOT, "%d:%02d", duration / 60, duration % 60), audio.opt("like") as? Boolean,
+            vkPicture(thumb?.optString("photo_300")), audio.optString("access_key").takeIf(String::isNotBlank),
+            audio.optLong("track_id").takeIf { it > 0 }, (duration * 1_000L).takeIf { it > 0 },
+            vkArtists(audio, "main_artists", "featured_artists")))
     }
 }
 
-internal fun parseVkSearchRows(response: JSONObject): List<MusicRow> {
+/** The blocks of the section VK opens a page of the catalog with. */
+private fun defaultBlocks(response: JSONObject): List<JSONObject> {
     val catalog = response.getJSONObject("catalog")
     val sections = catalog.getJSONArray("sections")
     val sectionId = catalog.getString("default_section")
@@ -422,10 +554,14 @@ internal fun parseVkSearchRows(response: JSONObject): List<MusicRow> {
         sections.optJSONObject(index)?.takeIf { it.optString("id") == sectionId }
     }
     val blocks = section?.optJSONArray("blocks") ?: return emptyList()
+    return (0 until blocks.length()).mapNotNull(blocks::optJSONObject)
+}
+
+internal fun parseVkSearchRows(response: JSONObject): List<MusicRow> {
     val rows = parseVkAudioRows(response.optJSONArray("audios") ?: JSONArray(), 0).associateBy { it.key }
     val tracks = linkedSetOf<String>()
-    for (index in 0 until blocks.length()) {
-        val ids = blocks.optJSONObject(index)?.optJSONArray("audios_ids") ?: continue
+    for (block in defaultBlocks(response)) {
+        val ids = block.optJSONArray("audios_ids") ?: continue
         for (i in 0 until ids.length()) tracks.add(ids.optString(i))
     }
     return tracks.mapNotNull(rows::get).mapIndexed { index, row -> row.copy(index = index) }

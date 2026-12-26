@@ -27,8 +27,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,7 +53,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,11 +104,13 @@ import local.vkprototype.modules.Lyrics
 import local.vkprototype.modules.MusicService
 import local.vkprototype.modules.Playlist
 import local.vkprototype.modules.ServiceRefusal
+import local.vkprototype.modules.removed
 import local.vkprototype.modules.service
 import local.vkprototype.modules.serviceOf
 import local.vkprototype.playback.PlaybackProbeService
 import local.vkprototype.vkweb.MixSelection
 import local.vkprototype.vkweb.MixSettings
+import local.vkprototype.vkweb.MusicCard
 import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
@@ -202,6 +201,15 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     var focusSearch by remember { mutableStateOf(false) }
     var modulePlaylists by rememberSaveable { mutableStateOf(emptyMap<MusicService, String>()) }
     var vkPlaylist by rememberSaveable { mutableStateOf("") }
+    /** Artists, albums and people opened over the tabs, the last one on top. */
+    var pages by rememberSaveable(stateSaver = pagesSaver) { mutableStateOf(emptyList()) }
+    val page = pages.lastOrNull()
+    /** What the page of friends has looked for among all people of VK. */
+    var people by rememberSaveable { mutableStateOf("") }
+    /** The list on screen was gone back to, so it stays as it was left. */
+    var back by remember { mutableStateOf(false) }
+    /** An artist without a page to look for, and the service to look in, which the tabs may have to switch to first. */
+    var wanted by remember { mutableStateOf<Pair<MusicService, String>?>(null) }
     /** The full player shows the words in place of the cover; so it stays for the next tracks. */
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     /** The module whose sign-in page is open. */
@@ -376,9 +384,54 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     })
 
     // The VK list a tab shows: a playlist chosen on its card takes the place of My Music.
-    fun vkList(tab: MusicSource): Pair<MusicSource, String> =
-        if (tab == MusicSource.COLLECTION && vkPlaylistsOn && vkPlaylist.isNotEmpty()) MusicSource.PLAYLIST to vkPlaylist
-        else tab to query
+    fun vkList(tab: MusicSource): MusicListKey =
+        if (tab == MusicSource.COLLECTION && vkPlaylistsOn && vkPlaylist.isNotEmpty()) MusicListKey(MusicSource.PLAYLIST, vkPlaylist)
+        else MusicListKey.of(tab, query)
+
+    /** The list a page shows: the one of friends may show the people found among all of VK. */
+    fun shownList(on: MusicPage) = if (on.list.source == MusicSource.PEOPLE) on.list.copy(query = people) else on.list
+
+    /** Asks for the list on screen, of the page on top or of the tab. */
+    fun load(refresh: Boolean = false) {
+        val from = pages.lastOrNull()?.service ?: service
+        val lists = listOf(if (vk) vkList(source) else moduleKey(service, source)) + pages.flatMap { listOf(it.list, shownList(it)).distinct() }
+        val list = lists.last()
+        if (from != MusicService.VK) owner?.module(from)?.selectList(list, refresh, back)
+        // Without a VK session the tab still opens and shows the sign-in state; the effect below loads it after sign-in.
+        else if (!loginInProgress && !loginRequired && !signingOut) session?.selectList(list.source, list.query, refresh, back, lists.dropLast(1))
+    }
+
+    /** The place of a page in the saved states; an artist opened twice has two. */
+    fun pageId(index: Int) = pages[index].let { "page $index ${it.service} ${it.list.source} ${it.list.query}" }
+
+    fun openPage(next: MusicPage) {
+        showPlayer = false
+        settingsOpen = false
+        notice = null
+        val top = pages.lastOrNull()
+        if (top?.service == next.service && top.list == next.list) return
+        focus.clearFocus()
+        if (next.list.source == MusicSource.PEOPLE) people = ""
+        back = false
+        pages = pages + next
+        load()
+    }
+
+    fun openCard(from: MusicService, card: MusicCard) {
+        openPage(MusicPage(from, card.list ?: return, card.title, card.note, card.cover))
+    }
+
+    /** Closes the pages from the one at [first] on; opened again, they start from the top. */
+    fun closePages(first: Int) {
+        for (index in first..pages.lastIndex) savedStates.removeState(pageId(index))
+        pages = pages.take(first)
+    }
+
+    fun goBack() {
+        closePages(pages.lastIndex)
+        back = true
+        if (pages.isNotEmpty() || !favoritesSelected) load()
+    }
 
     fun select(next: MusicSource, refresh: Boolean = false) {
         // Navigating now would drop the collection change VK is still confirming.
@@ -387,14 +440,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
         favoritesSelected = false
         source = next
         notice = null
-        if (!vk) {
-            module?.selectList(moduleKey(service, next), refresh)
-            return
-        }
-        // Without a VK session the tab still opens and shows the sign-in state; the effect below loads it after sign-in.
-        if (loginInProgress || loginRequired || signingOut) return
-        val (list, listQuery) = vkList(next)
-        session?.selectList(list, listQuery, refresh)
+        back = false
+        load(refresh)
     }
 
     fun search() {
@@ -444,6 +491,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
 
     fun chooseService(next: MusicService) {
+        back = false
         if (next != service) savePreference(serviceKey, next.name)
     }
 
@@ -478,16 +526,27 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
 
     LaunchedEffect(session, loginInProgress, loginRequired, service, module?.signedIn, vkPlaylistsOn) {
-        if (!favoritesSelected && (!vk || session?.status == null)) select(source)
+        if (page != null) load()
+        else if (!favoritesSelected && (!vk || session?.status == null)) select(source)
         // Downloads saved before track ids were kept get them once VK is signed in.
         if (session != null && !loginInProgress && !loginRequired) owner?.linkOldDownloads()
     }
 
+    LaunchedEffect(service, wanted) {
+        val (from, artist) = wanted ?: return@LaunchedEffect
+        if (from != service) return@LaunchedEffect chooseService(from)
+        wanted = null
+        settingsOpen = false
+        closePages(0)
+        draft = artist.take(160)
+        search()
+    }
+
     // The VK playlists load when «Моя музыка» shows them; a failed load is tried again when the tab opens next time.
-    val vkCards = vkPlaylistsOn && vk && section == Section.COLLECTION && !settingsOpen && session != null &&
+    val vkCards = vk && section == Section.COLLECTION && !settingsOpen && page == null && session != null &&
         session.status == null && !loginInProgress && !loginRequired && !signingOut
-    LaunchedEffect(session, vkCards) {
-        if (vkCards) session?.loadPlaylists { notice = "Не удалось загрузить плейлисты VK" }
+    LaunchedEffect(session, vkCards, vkPlaylistsOn) {
+        if (vkCards && vkPlaylistsOn) session?.loadPlaylists { notice = "Не удалось загрузить плейлисты VK" }
     }
 
     // The player marks a liked track on any tab, so every module that is on reads its likes.
@@ -506,13 +565,14 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     }
 
     // On a tab the first Back only warns, so a habitual swipe does not close the app; while the warning shows, Android takes Back.
-    BackHandler(moduleLogin != null || showPlayer || settingsOpen || favoritesSelected || loginInProgress || notice != EXIT_HINT) {
+    BackHandler(moduleLogin != null || showPlayer || settingsOpen || page != null || favoritesSelected || loginInProgress || notice != EXIT_HINT) {
         when {
             moduleLogin != null -> moduleLogin = null
             showPlayer -> fullPlayer(false)
             settingsOpen && appearanceOpen -> appearanceOpen = false
             settingsOpen -> settingsOpen = false
-            favoritesSelected -> select(source)
+            page != null && !loginInProgress -> goBack()
+            favoritesSelected && page == null -> select(source)
             loginInProgress -> session?.cancelLogin()
             else -> {
                 dismissed -= EXIT_HINT
@@ -543,7 +603,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val savedKeys = remember(favorites) { favorites.mapTo(mutableSetOf()) { it.key } }
     val savedIds = remember(favorites) { favorites.mapNotNullTo(mutableSetOf()) { it.trackId } }
     val actionPending = session?.trackActionPending == true
-    val searching = section == Section.SEARCH && !settingsOpen && query.isNotBlank() &&
+    val searching = section == Section.SEARCH && !settingsOpen && page == null && query.isNotBlank() &&
         if (vk) session?.isLoadingList(MusicSource.SEARCH, query) == true
         else module?.isLoading(moduleKey(service, MusicSource.SEARCH)) == true
 
@@ -569,12 +629,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
             }
             MusicSource.PLAYLIST -> session?.playlists?.firstOrNull { it.key == playing.query }?.let { "Плейлист «${it.title}»" }
                 ?: "Плейлист"
+            else -> playsFrom(MusicListKey(playing.source, playing.query), playing.listTitle)
         }
     } ?: "Загрузки".takeIf { localTrack != null }
     // The main screen shows the mix of the chosen service, so the other one plays in the mini player.
     val mixCurrent = mixPlaying && playingService == service
     // The main screen shows the playing mix track itself, so the mini player steps aside there.
-    val mixHero = section == Section.MIX && !settingsOpen && mixCurrent
+    val mixHero = section == Section.MIX && !settingsOpen && page == null && mixCurrent
     val mixPreparing = owner?.mixStarting == true || mixCurrent && player == null && owner?.preparing == true
     // Read when the page of the words is first open for a track; «Повторить» after a failure forgets the result.
     var lyrics by remember(currentKey) { mutableStateOf<Result<Lyrics?>?>(null) }
@@ -596,7 +657,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 val liked = currentRow != null && currentRow.key in playingModule.liked
                 PlayerAction(if (liked) AppIcons.Favorite else AppIcons.FavoriteBorder,
                     if (liked) "Нравится" else "Мне нравится", active = liked,
-                    enabled = currentRow != null && playingModule.likePending == null,
+                    // Yandex Music cannot like a track it has removed.
+                    enabled = currentRow != null && !currentRow.removed && playingModule.likePending == null,
                     busy = currentRow != null && playingModule.likePending == currentRow.key) { currentRow?.let(::like) }
             }
             currentRow == null || listSource == null ->
@@ -631,6 +693,32 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
 
     val serviceSwitch: (@Composable () -> Unit)? =
         if (services.size > 1) ({ ServiceSwitch(services, service, { chooseService(it) }) }) else null
+    // The artists of a track in its menu, but not the one whose page is [shown] under that name. A track without them, such as
+    // an upload of a user, has only a line of text to look for.
+    val artistItems: @Composable (MusicRow, String?, () -> Unit) -> Unit = { row, shown, close ->
+        row.artists.filter { it.name != shown }.forEach { artist ->
+            DropdownMenuItem(
+                text = { Text("К исполнителю ${artist.name}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(AppIcons.Person, null) },
+                onClick = {
+                    close()
+                    openPage(MusicPage(row.service, MusicListKey(MusicSource.ARTIST, artist.id), artist.name))
+                },
+            )
+        }
+        if (row.artists.isEmpty() && row.artist.isNotBlank() && row.service in services) {
+            DropdownMenuItem(
+                text = { Text("Найти «${row.artist}»", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(AppIcons.Search, null) },
+                enabled = !actionPending,
+                onClick = {
+                    close()
+                    showPlayer = false
+                    wanted = row.service to row.artist
+                },
+            )
+        }
+    }
     // «Скачать на телефон» or «Удалить с телефона» in the menu of a track.
     val offlineItem: @Composable (MusicRow, () -> Unit) -> Unit = { row, close ->
         val saved = favorites.firstOrNull { it.matches(row) }
@@ -717,6 +805,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         // values it captured, so the tabs kept the pre-login flags until restart.
                         onClick = {
                             settingsOpen = false
+                            closePages(0)
                             if (item == Section.DOWNLOADS) {
                                 clearSearch()
                                 favoritesSelected = true
@@ -777,16 +866,21 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         Column(Modifier.fillMaxSize().then(if (glass) Modifier else Modifier.background(MaterialTheme.colorScheme.surface))) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                                    .padding(start = if (settingsOpen) 4.dp else 20.dp, end = 8.dp),
+                                    .padding(start = if (settingsOpen || page != null) 4.dp else 20.dp, end = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (settingsOpen) {
-                                    IconButton(onClick = { if (appearanceOpen) appearanceOpen = false else settingsOpen = false }) {
+                                if (settingsOpen || page != null) {
+                                    IconButton(onClick = {
+                                        if (!settingsOpen) goBack()
+                                        else if (appearanceOpen) appearanceOpen = false
+                                        else settingsOpen = false
+                                    }) {
                                         Icon(AppIcons.ArrowBack, "Назад")
                                     }
                                 }
                                 AnimatedContent(
                                     when {
+                                        page != null -> pageKind(shownList(page))
                                         !settingsOpen -> section.title
                                         appearanceOpen -> "Оформление"
                                         else -> "Настройки"
@@ -800,51 +894,28 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                     Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium,
                                         maxLines = 1)
                                 }
-                                if (!settingsOpen) {
+                                if (!settingsOpen && page == null) {
                                     IconButton(onClick = {
                                         clearSearch()
                                         settingsOpen = true
                                         appearanceOpen = false
+                                        back = false
                                     }) { Icon(AppIcons.Settings, "Настройки") }
                                 }
                             }
-                            AnimatedVisibility(section == Section.SEARCH && !settingsOpen) {
+                            AnimatedVisibility(section == Section.SEARCH && !settingsOpen && page == null) {
                                 LaunchedEffect(focusSearch) {
                                     if (focusSearch) searchFocus.requestFocus()
                                     focusSearch = false
                                 }
-                                Glass(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                                    TextField(
-                                        draft, { draft = it.take(160) },
-                                        Modifier.fillMaxWidth().focusRequester(searchFocus),
-                                        singleLine = true,
-                                        placeholder = { Text("Трек или исполнитель") },
-                                        leadingIcon = {
-                                            IconButton(onClick = { search() }, enabled = draft.isNotBlank()) { Icon(AppIcons.Search, "Найти") }
-                                        },
-                                        trailingIcon = {
-                                            if (draft.isNotEmpty() || query.isNotEmpty()) {
-                                                IconButton(onClick = { clearSearch() }) { Icon(AppIcons.Close, "Очистить") }
-                                            }
-                                        },
-                                        shape = CircleShape,
-                                        colors = TextFieldDefaults.colors(
-                                            focusedContainerColor = Color.Transparent,
-                                            unfocusedContainerColor = Color.Transparent,
-                                            focusedIndicatorColor = Color.Transparent,
-                                            unfocusedIndicatorColor = Color.Transparent,
-                                            disabledIndicatorColor = Color.Transparent,
-                                        ),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(onSearch = { search() }),
-                                    )
-                                }
+                                SearchField(draft, { draft = it }, "Трек или исполнитель", clearable = draft.isNotEmpty() || query.isNotEmpty(),
+                                    onClear = { clearSearch() }, onSearch = { search() }, Modifier.focusRequester(searchFocus))
                             }
-                            AnimatedVisibility(services.size > 1 && !settingsOpen && section != Section.DOWNLOADS && section != Section.MIX) {
+                            AnimatedVisibility(services.size > 1 && !settingsOpen && page == null && section != Section.DOWNLOADS && section != Section.MIX) {
                                 ServiceSwitch(services, service, { chooseService(it) },
                                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
                             }
-                            if (service == MusicService.YOUTUBE && youtubeConfigCount == 0 && !settingsOpen && section != Section.DOWNLOADS) {
+                            if (service == MusicService.YOUTUBE && youtubeConfigCount == 0 && !settingsOpen && page == null && section != Section.DOWNLOADS) {
                                 Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                                     shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.tertiaryContainer) {
                                     Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
@@ -856,8 +927,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                 }
                             }
                             AnimatedVisibility(vkCards) {
-                                PlaylistCards(MusicService.VK, session?.playlists?.map { Playlist(it.key, it.title, it.count, it.cover) }, null,
-                                    vkPlaylist) {
+                                PlaylistCards(MusicService.VK,
+                                    session?.playlists?.takeIf { vkPlaylistsOn }?.map { Playlist(it.key, it.title, it.count, it.cover) }, null,
+                                    vkPlaylist.takeIf { vkPlaylistsOn }.orEmpty(),
+                                    onFriends = { openPage(MusicPage(MusicService.VK, MusicListKey(MusicSource.PEOPLE), "Друзья")) }) {
                                     vkPlaylist = it
                                     select(MusicSource.COLLECTION)
                                 }
@@ -865,6 +938,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 AnimatedContent(
                                     when {
+                                        page != null -> pageId(pages.lastIndex)
                                         settingsOpen && appearanceOpen -> "appearance"
                                         settingsOpen -> "settings"
                                         !vk && section != Section.DOWNLOADS -> section.name + ":" + service.name
@@ -875,14 +949,17 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                     transitionSpec = { fadeIn(tween(220, delayMillis = 60)) togetherWith fadeOut(tween(120)) },
                                     label = "content",
                                 ) { target ->
-                                    when (target) {
-                                        "appearance" -> AppearanceScreen(
+                                    // Exiting content keeps its own page, which is no longer on top.
+                                    val shown = remember { page }
+                                    val ofModule = if (shown != null) shown.service != MusicService.VK else target in moduleTabs
+                                    when {
+                                        target == "appearance" -> AppearanceScreen(
                                             style, { savePreference(styleKey, it.name) },
                                             theme, { savePreference(themeKey, it) },
                                             accent, { savePreference(accentKey, it.name) },
                                             hideTabLabels, { savePreference(hideTabLabelsKey, it) },
                                         )
-                                        "settings" -> {
+                                        target == "settings" -> {
                                             val release = availableRelease
                                             val progress = downloadProgress
                                             SettingsScreen(
@@ -892,7 +969,11 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 equalizer = owner?.equalizer ?: EqualizerSettings(),
                                                 onEqualizer = { equalizerOpen = true },
                                                 uncensored = uncensored,
-                                                onUncensored = { savePreference(uncensoredKey, it) },
+                                                onUncensored = {
+                                                    savePreference(uncensoredKey, it)
+                                                    // Its lists of the last minute still have the tracks of the base, or lack them.
+                                                    owner?.module(MusicService.YANDEX)?.clearCache()
+                                                },
                                                 originals = owner?.originals?.tracks?.size,
                                                 downloads = downloads,
                                                 onDownloads = {
@@ -963,22 +1044,23 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 onAutoUpdate = { savePreference(autoUpdateKey, it) },
                                             )
                                         }
-                                        Section.DOWNLOADS.name -> if (favorites.isEmpty()) {
+                                        target == Section.DOWNLOADS.name -> if (favorites.isEmpty()) {
                                             StateMessage(AppIcons.Download, "Загрузок пока нет",
                                                 "Скачайте трек из «Моей музыки» или чарта, и он будет играть без интернета")
                                         } else savedStates.SaveableStateProvider(target) {
                                             DownloadsList(
                                                 favorites, downloads, currentKey, player?.playing == true, services.size > 1,
                                                 onRowClick = { track, current -> if (current) fullPlayer(true) else owner?.playOffline(track) },
+                                                artistItem = { row, close -> artistItems(row, null, close) },
                                                 remove = { pendingOfflineRemoval = it },
                                             )
                                         }
-                                        in moduleTabs -> {
+                                        ofModule -> {
                                             // Exiting content keeps its own service and source, so two lists never share a saved-state key.
-                                            val list = Section.valueOf(target.substringBefore(':')).source ?: MusicSource.COLLECTION
-                                            val from = MusicService.valueOf(target.substringAfter(':'))
+                                            val from = shown?.service ?: MusicService.valueOf(target.substringAfter(':'))
                                             val music = owner?.module(from)
-                                            val listKey = moduleKey(from, list)
+                                            val listKey = shown?.list ?: moduleKey(from, Section.valueOf(target.substringBefore(':')).source ?: MusicSource.COLLECTION)
+                                            val list = listKey.source
                                             val snapshot = music?.snapshot(listKey)
                                             val listAttempt = (music as? YouTubeMusic)?.visibleAttempt(listKey)
                                             val loadingLabel = when (list) {
@@ -987,7 +1069,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                 else -> "Загружаем список YouTube…"
                                             }
                                             val open = music != null && (music.signedIn || !music.needsSignIn(list))
-                                            LaunchedEffect(music, listKey, music?.signedIn) { music?.selectList(listKey) }
+                                            LaunchedEffect(music, listKey, music?.signedIn) { music?.selectList(listKey, back = back) }
                                             when {
                                                 music == null || !music.ready -> if (list != MusicSource.MIX) {
                                                     if (from == MusicService.YOUTUBE) StateMessage(null, loadingLabel, progress = true)
@@ -1049,9 +1131,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     }
                                                     Box(Modifier.weight(1f)) {
                                                         when {
-                                                            snapshot != null && snapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(
-                                                                target + "/" + listKey.query.takeIf { list == MusicSource.COLLECTION }.orEmpty(),
+                                                            snapshot != null && (snapshot.rows.isNotEmpty() || !snapshot.head?.cards.isNullOrEmpty()) -> savedStates.SaveableStateProvider(
+                                                                if (list == MusicSource.COLLECTION) target + "/" + listKey.query else target,
                                                             ) {
+                                                                val title = shown?.let { snapshot.head?.title ?: it.title }
                                                                 MusicList(
                                                                     list, snapshot.rows, player,
                                                                     currentKey, owner?.originals?.tracks, false, savedKeys, savedIds, owner?.saving,
@@ -1064,12 +1147,13 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                         else {
                                                                             notice = null
                                                                             // A failure comes as the player's own notice, which names the reason.
-                                                                            owner?.playOnline(list, listKey.query, row) {}
+                                                                            owner?.playOnline(list, listKey.query, row, listTitle = title) {}
                                                                         }
                                                                     },
+                                                                    top = listTop(shown, snapshot.head) { openCard(from, it) },
                                                                 ) { row, close ->
                                                                     val liked = row.key in music.liked
-                                                                    DropdownMenuItem(
+                                                                    if (!row.removed) DropdownMenuItem(
                                                                         text = { Text(if (liked) "Убрать из «Мне нравится»" else "Мне нравится") },
                                                                         leadingIcon = { Icon(if (liked) AppIcons.Favorite else AppIcons.FavoriteBorder, null) },
                                                                         enabled = music.likePending == null,
@@ -1078,13 +1162,14 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                             like(row)
                                                                         },
                                                                     )
+                                                                    artistItems(row, title.takeIf { list == MusicSource.ARTIST }, close)
                                                                     offlineItem(row, close)
                                                                 }
                                                             }
                                                             music.isLoading(listKey) || snapshot == null && music.failure(listKey) == null ->
                                                                 if (from == MusicService.YOUTUBE) StateMessage(null, loadingLabel, listAttempt, progress = true)
-                                                                else SkeletonList()
-                                                            else -> StateMessage(
+                                                                else PageFrame(shown) { SkeletonList() }
+                                                            else -> PageFrame(shown) { StateMessage(
                                                                 when {
                                                                     snapshot == null -> AppIcons.CloudOff
                                                                     list == MusicSource.SEARCH -> AppIcons.SearchOff
@@ -1102,8 +1187,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                     else -> from.unreachable
                                                                 },
                                                             ) {
-                                                                OutlinedButton(onClick = { select(list, refresh = true) }) { Text("Повторить") }
-                                                            }
+                                                                OutlinedButton(onClick = { load(refresh = true) }) { Text("Повторить") }
+                                                            } }
                                                         }
                                                     }
                                                 }
@@ -1111,8 +1196,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                         }
                                         else -> {
                                             // Exiting content keeps its own source, so two lists never share a saved-state key.
-                                            val tab = Section.valueOf(target).source ?: MusicSource.COLLECTION
-                                            val (list, listQuery) = vkList(tab)
+                                            val (list, listQuery) = shown?.list ?: vkList(Section.valueOf(target).source ?: MusicSource.COLLECTION)
                                             val listSnapshot = session?.listSnapshot(list, listQuery)
                                             when {
                                                 session == null -> if (list != MusicSource.MIX) SkeletonList()
@@ -1167,9 +1251,17 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     "Без новой версии WebView список музыки недоступен")
                                                 list == MusicSource.SEARCH && query.isBlank() -> StateMessage(AppIcons.Search,
                                                     "Найдите музыку", "Введите название трека или исполнителя")
-                                                listSnapshot != null && listSnapshot.rows.isNotEmpty() -> savedStates.SaveableStateProvider(
-                                                    target + "/" + listQuery.takeIf { list == MusicSource.PLAYLIST }.orEmpty(),
+                                                list == MusicSource.PEOPLE -> savedStates.SaveableStateProvider(target) {
+                                                    PeopleScreen(session, people, onAsk = {
+                                                        people = it
+                                                        back = false
+                                                        load()
+                                                    }, onRetry = { load(refresh = true) }, onOpen = { openCard(MusicService.VK, it) })
+                                                }
+                                                listSnapshot != null && (listSnapshot.rows.isNotEmpty() || !listSnapshot.head?.cards.isNullOrEmpty()) -> savedStates.SaveableStateProvider(
+                                                    if (list == MusicSource.PLAYLIST) target + "/" + listQuery else target,
                                                 ) {
+                                                    val title = shown?.let { listSnapshot.head?.title ?: it.title }
                                                     MusicList(
                                                         list, listSnapshot.rows, player,
                                                         currentKey, owner?.originals?.tracks, actionPending, savedKeys, savedIds, owner?.saving,
@@ -1181,11 +1273,12 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                             if (current) fullPlayer(true)
                                                             else {
                                                                 notice = null
-                                                                owner?.playOnline(list, listSnapshot.query, row) {
+                                                                owner?.playOnline(list, listSnapshot.query, row, listTitle = title) {
                                                                     if (!it) notice = "Не удалось включить трек"
                                                                 }
                                                             }
                                                         },
+                                                        top = listTop(shown, listSnapshot.head) { openCard(MusicService.VK, it) },
                                                     ) { row, close ->
                                                         when {
                                                             list == MusicSource.COLLECTION -> DropdownMenuItem(
@@ -1213,16 +1306,17 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                 },
                                                             )
                                                         }
+                                                        artistItems(row, title.takeIf { list == MusicSource.ARTIST }, close)
                                                         offlineItem(row, close)
                                                     }
                                                 }
-                                                session.isLoadingList(list, listQuery) -> SkeletonList()
+                                                session.isLoadingList(list, listQuery) -> PageFrame(shown) { SkeletonList() }
                                                 else -> {
                                                     // A lost VK sign-in has its own screen above, so here only the cause and a retry are shown.
                                                     val failure = session.listFailure(list, listQuery).takeIf { listSnapshot == null }
-                                                    StateMessage(
+                                                    PageFrame(shown) { StateMessage(
                                                         when {
-                                                            listSnapshot == null -> AppIcons.CloudOff
+                                                            listSnapshot == null && failure?.closed != true -> AppIcons.CloudOff
                                                             list == MusicSource.SEARCH -> AppIcons.SearchOff
                                                             else -> AppIcons.MusicOff
                                                         },
@@ -1233,8 +1327,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                         },
                                                         if (listSnapshot != null) null else failure?.hint ?: "Проверьте подключение к интернету",
                                                     ) {
-                                                        OutlinedButton(onClick = { select(tab, refresh = true) }) { Text("Повторить") }
-                                                    }
+                                                        if (failure?.closed != true) OutlinedButton(onClick = { load(refresh = true) }) { Text("Повторить") }
+                                                    } }
                                                 }
                                             }
                                         }
@@ -1260,6 +1354,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                     exit = slideOutVertically(tween(250)) { it } + fadeOut(tween(250)),
                 ) {
                     // The floating bars are under the full player, so it needs no room for them.
+                    val row = currentRow ?: localTrack?.row
                     CompositionLocalProvider(LocalBottomInset provides noInset) { FullPlayer(
                         // The mix ignores shuffling, so its switch is shown as unavailable.
                         shownPlayer?.let { if (mixPlaying) it.copy(shuffle = null) else it }, nativePlayer?.track?.cover, playerActions,
@@ -1271,6 +1366,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         pulse = bass,
                         service = playingService.takeIf { services.size > 1 },
                         from = playingFrom,
+                        onArtist = row?.artists?.singleOrNull()?.let { artist ->
+                            { openPage(MusicPage(row.service, MusicListKey(MusicSource.ARTIST, artist.id), artist.name)) }
+                        },
+                        artistMenu = if (row != null && row.service in services) ({ close -> artistItems(row, null, close) }) else null,
                         lyrics = if (lyricsOpen && playingService != null) ({
                             LyricsView(lyrics, playingService, { nativePlayer?.position() ?: 0 }, { start ->
                                 // Rounded up: a tenth of a percent short is still the line before.

@@ -99,6 +99,8 @@
   .tile.youtube { background: linear-gradient(140deg, #ff0033, #d5006d, #7b2ff7); }
   .tile > .icon { color: #fff; }
   .tile.new > .icon { color: var(--accent); }
+  .tile.face { background: none; }
+  .face .cover { border-radius: 50%; }
 
   .table .names { top: 0; height: 40px; margin-bottom: 6px; border-radius: 99px; padding: 0 20px 0 14px; color: var(--dim); font-weight: 500; box-shadow: var(--rim); }
   .row { height: 58px; border-radius: 16px; contain-intrinsic-height: 58px; }

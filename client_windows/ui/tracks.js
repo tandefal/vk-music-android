@@ -1,7 +1,7 @@
 import { ask, clock, count, h, icon, menu, picture, setIcon, toast, tool } from './dom.js';
 import { isCurrent, play, player, playNext, toggle } from './player.js';
 import * as store from './store.js';
-import { addToPlaylist, isLiked, keepPlaylists, removeSaved, save, savedOf, serviceOf, SERVICES, state, toggleLike } from './store.js';
+import { addToPlaylist, isLiked, keepPlaylists, likeable, removeSaved, save, savedOf, serviceOf, SERVICES, state, toggleLike } from './store.js';
 
 /** The page cannot open YouTube by itself where providers close it, so its pictures come through the core. */
 export const reachable = (link) => (link && /^https:\/\/[^/]*(ytimg|ggpht|googleusercontent)\.com\//.test(link) ? link.replace('https://', 'http://cover.localhost/') : link);
@@ -20,6 +20,26 @@ export const mark = (service) => Object.assign(icon(service), { ariaHidden: null
 export const art = (cover, track) => h('div.art', cover, track && mark(serviceOf(track)));
 /** Bars that dance while the track plays. */
 export const beat = () => h('div.beat', h('i'), h('i'), h('i'));
+
+/** The rows, the menus and the players know nothing of the pages, so the shell opens them. */
+const open = (name, params) => store.emit('open', [name, params]);
+const openArtist = (track, { id, name }) => open('artist', { service: serviceOf(track), source: 'artist', id, title: name });
+
+/** The line of artists, where each one the service knows leads to a page. These are no buttons: a button that does not fit into
+ *  its line is cut off as a whole, and a name should be cut like any text. */
+export function artists(track) {
+  let rest = track.artist;
+  const line = [];
+  // Tracks saved by older versions have no artists.
+  for (const artist of track.artists ?? []) {
+    const at = rest.indexOf(artist.name);
+    if (at < 0) continue;
+    line.push(rest.slice(0, at), h('a.artist', { role: 'link', tabIndex: 0, title: `К исполнителю ${artist.name}`,
+      onclick: () => openArtist(track, artist), onkeydown: (event) => event.key === 'Enter' && event.target.click() }, artist.name));
+    rest = rest.slice(at + artist.name.length);
+  }
+  return [...line, rest];
+}
 
 /** Rows on the screen redraw what can change in them. */
 const rows = new Set();
@@ -70,7 +90,9 @@ export function trackMenu(event, track, playlist) {
       { name: 'Новый плейлист', icon: 'plus', run: () => newPlaylist([track]) },
     ]) },
     playlist && { name: 'Убрать из плейлиста', icon: 'x', run: () => { playlist.tracks = playlist.tracks.filter((known) => known.key !== track.key); keepPlaylists(); } },
-    { name: likeName(track), icon: 'heart', run: () => toggleLike(track) },
+    likeable(track) && { name: likeName(track), icon: 'heart', run: () => toggleLike(track) },
+    ...(track.artists ?? []).map((artist) => ({ name: `К исполнителю ${artist.name}`, icon: 'circle-user-round', run: () => openArtist(track, artist) })),
+    !track.artists?.length && track.artist && { name: `Найти «${track.artist}»`, icon: 'search', run: () => open('search', { query: track.artist, tab: serviceOf(track) }) },
     ...downloadItems(track),
   ].filter(Boolean));
 }
@@ -94,15 +116,15 @@ export function row(track, at, { tracks, from, short, numbers, playlist, service
   const cover = picture(coverOf(track));
   cover.append(overlay);
   const title = h('span.title', h('span.cut', track.title));
-  const heart = !short && tool('heart', 'Мне нравится', () => toggleLike(track), 'button.ghost.heart');
+  const heart = !short && likeable(track) && tool('heart', 'Мне нравится', () => toggleLike(track), 'button.ghost.heart');
   const load = !short && downloadButton(track);
-  const add = short && tool('plus', 'Добавить', () => toggleLike(track), 'button.add');
-  const about = [numbers && h('span.number', at + 1), art(cover, services && track), h('div.names2', title, h('div.by.cut', track.artist))];
+  const add = short && likeable(track) && tool('plus', 'Добавить', () => toggleLike(track), 'button.add');
+  const about = [numbers && h('span.number', at + 1), art(cover, services && track), h('div.names2', title, h('div.by.cut', artists(track)))];
   const node = h(short ? 'div.row.short' : 'div.row', {
     role: 'row',
     tabIndex: 0,
     onclick: (event) => {
-      if (event.target.closest('button')) return;
+      if (event.target.closest('button, a')) return;
       if (isCurrent(track)) return toggle();
       const all = tracks();
       play(all, Math.max(0, all.findIndex((other) => other.key === track.key)), from);
@@ -112,7 +134,7 @@ export function row(track, at, { tracks, from, short, numbers, playlist, service
     },
     oncontextmenu: (event) => trackMenu(event, track, playlist),
   }, h('div.track', about), short ? [h('span.dimmer', clock(track.duration)), add] : [
-    h('span.dimmer.cut', track.artist), h('span.dimmer.cut', track.album ?? ''), h('span', track.duration ? clock(track.duration) : ''),
+    h('span.dimmer.cut', artists(track)), h('span.dimmer.cut', track.album ?? ''), h('span', track.duration ? clock(track.duration) : ''),
     h('div.actions', heart, load,
       tool('ellipsis', 'Ещё', (event) => trackMenu(event, track, playlist)))]);
   node.key = track.key;
@@ -153,6 +175,7 @@ export function empty(name, title, text, action, run) {
 export function trouble(list, go) {
   const { full, to } = SERVICES[list.service];
   if (state.settings.offline) return empty('wifi-off', 'Включён офлайн-режим', 'Сейчас играют только скачанные треки.', 'Открыть загрузки', () => go('downloads'));
+  if (list.error?.kind === 'closed') return empty('circle-user-round', list.error.message, 'Владелец страницы открыл её не для всех.');
   if (list.error?.kind === 'login') return empty('log-in', `Войдите в ${to}`, 'Вход откроется в отдельном окне на странице сервиса. Пароль MusicHub не видит.', 'Войти', () => store.signIn(list.service));
   if (list.error) return empty('circle-alert', `${full} не отвечает`, list.error.message, 'Повторить', () => list.load());
   return null;
@@ -160,9 +183,10 @@ export function trouble(list, go) {
 
 /**
  * A table that grows while it is scrolled. `source` is a list of a service or nothing for tracks that are all here, `view`
- * sorts and filters what is known, `grid` shows covers instead of rows, `nothing()` stands in place of an empty table.
+ * sorts and filters what is known, `grid` shows covers instead of rows, `nothing()` stands in place of an empty table. On the
+ * way `back` the list stays as it was left.
  */
-export function table({ source, view = (tracks) => tracks, all, page, go, listen, nothing, grid, ...options }) {
+export function table({ source, view = (tracks) => tracks, all, page, go, listen, nothing, grid, back, ...options }) {
   const tracks = () => view(source ? source.tracks : all());
   const body = h(grid ? 'div.grid' : 'div', { role: 'rowgroup' });
   const foot = h('div');
@@ -205,7 +229,7 @@ export function table({ source, view = (tracks) => tracks, all, page, go, listen
   };
   if (source) listen('list', ({ detail }) => detail === source && draw());
   listen('settings playlists', draw);
-  if (source && !source.fresh && !state.settings.offline) source.load();
+  if (source && !source.fresh && !(back && source.tracks.length) && !state.settings.offline) source.load();
   draw();
   return Object.assign(wrap, { draw });
 }
@@ -216,16 +240,13 @@ export function card(track, at, { tracks, from }) {
   const button = h('span.play');
   cover.append(button);
   const mark = badge(true);
-  const node = h('button.card', {
-    type: 'button',
-    title: `${track.title} — ${track.artist}`,
-    onclick: () => {
-      if (isCurrent(track)) return toggle();
-      const all = tracks();
-      play(all, Math.max(0, all.findIndex((other) => other.key === track.key)), from);
-    },
-    oncontextmenu: (event) => trackMenu(event, track),
-  }, cover, h('div.name.cut', track.title), h('div.by.cut', track.artist));
+  const start = () => {
+    if (isCurrent(track)) return toggle();
+    const all = tracks();
+    play(all, Math.max(0, all.findIndex((other) => other.key === track.key)), from);
+  };
+  const node = h('div.card', { title: `${track.title} — ${track.artist}`, oncontextmenu: (event) => trackMenu(event, track) },
+    h('button', { type: 'button', onclick: start }, cover, h('div.name.cut', track.title)), h('div.by.cut', artists(track)));
   node.key = track.key;
   node.refresh = () => {
     const now = isCurrent(track) && player.playing;
@@ -241,10 +262,13 @@ export function card(track, at, { tracks, from }) {
   return node;
 }
 
-/** `kind` is «own» for a playlist of MusicHub, «new» for the button that makes one, or the service whose likes it stands for. */
-export function tile({ title, count: number, cover, name = 'list-music', kind = '', onclick }) {
-  return h(`button.tile${kind && `.${kind}`}`, { type: 'button', onclick, title }, cover ? h('img', { src: reachable(cover), alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onerror: (event) => event.target.remove() }) : icon(name, kind !== 'new' && name !== 'list-music'),
-    h('span.name.cut', title), h('span.count', number == null ? '' : count(number)));
+/** `kind` is «own» for a playlist of MusicHub, «new» for the button that makes one, «face» for an artist or a person, or the service
+ *  whose likes it stands for. */
+export function tile({ title, count: number, note, cover, closed, name = 'list-music', kind = '', onclick }) {
+  const image = kind === 'face' ? picture(cover, 'circle-user-round')
+    : cover ? h('img', { src: reachable(cover), alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onerror: (event) => event.target.remove() }) : icon(name, kind !== 'new' && name !== 'list-music');
+  return h(`button.tile${kind && `.${kind}`}`, { type: 'button', onclick, title, disabled: closed }, image,
+    h('span.name.cut', title), h('span.count', note ?? (number == null ? '' : count(number))));
 }
 
 /** A row of squares that scrolls to the sides. */
